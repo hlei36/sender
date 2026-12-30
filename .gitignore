@@ -1,0 +1,34 @@
+# Build outputs
+bin/
+obj/
+publish/
+build/
+.gradle/
+.idea/
+.vs/
+*.user
+*.suo
+*.cache
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Runtime logs and generated config
+*.log
+selftest.log
+ipc_port.txt
+device_id.txt
+
+# Release binaries (upload to GitHub Releases instead)
+*.exe
+*.apk
+*.msi
+*.zip
+
+# Local diagnostic artifacts
+probe/
+
+# Gradle wrapper JAR is restored automatically from gradle-wrapper.jar.b64
+SenderApp/gradle/wrapper/gradle-wrapper.jar
