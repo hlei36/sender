@@ -18,6 +18,8 @@ public sealed class DevicePickerForm : Form
         _fileCount = fileCount;
         _onPick = onPick;
         Text = "sender · 选择手机";
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
         Size = new Size(560, 440);
         MinimumSize = new Size(440, 340);
         StartPosition = FormStartPosition.CenterScreen;

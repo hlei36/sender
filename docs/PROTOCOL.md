@@ -1,4 +1,4 @@
-# sender 自研传输协议规范（v2.0.10）/ Custom Transfer Protocol Specification
+# sender 自研传输协议规范（v2.0.11）/ Custom Transfer Protocol Specification
 
 > **中文**：本规范由 AI 辅助整理，随项目持续演进，欢迎社区审阅与完善。
 > **English**: This specification was prepared with AI assistance and evolves with the project; community review and improvements are welcome.
@@ -146,6 +146,7 @@ DONE  (kind=7): size = 0，无载荷
 | v2.0.8 | 删除热点兼容模式 `WlanManager.cs`，改为 Windows GO + Android P2P Client |
 | v2.0.9 | P2P 建立后控制与文件全部走 TCP 7788；双端进度统一；IPC 端口改 28600 避让系统保留段 |
 | v2.0.10 | 手机→电脑进度滞后与完成态停滞：进度回调节流、UI 局部刷新、主线程消息合并、成功路径显式 100% 并复位 |
+| v2.0.11 | Windows 端：异常统一复位、完成弹窗保留、P2P 握手期间 BLE 断开不误杀、WFD 自愈、空 sid 拒绝、DFile 复用加解密器与读缓冲、文件名净化、移除旧 BLE 控制路径 |
 
 ---
 
@@ -283,3 +284,4 @@ Session key      = SHA-256(UTF8(sid))[0..16]
 | v2.0.8 | Remove hotspot fallback `WlanManager.cs`; Windows GO + Android P2P Client |
 | v2.0.9 | All post‑P2P control and files over TCP 7788; unified progress; IPC port 28600 |
 | v2.0.10 | Phone→PC progress lag & stalled completion: throttled callbacks, partial UI refresh, main‑thread coalescing, explicit 100% and reset |
+| v2.0.11 | Windows: unified error reset, completion popup preserved, BLE drop during P2P handshake ignored, WFD self‑healing, empty‑sid rejection, reused cipher/read buffers, filename sanitization, legacy BLE control paths removed |

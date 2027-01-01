@@ -32,8 +32,11 @@ public sealed class NativeWfdManager
         }
     }
 
+    private readonly object _gate = new();
     private WiFiDirectAdvertisementPublisher? _publisher;
     private WiFiDirectConnectionListener? _listener;
+    private CancellationTokenSource? _watchdogCts;
+    private int _recovering;
     private readonly object _reqLock = new();
     private TaskCompletionSource<NativeLink>? _pendingLink;
     private NativeLink? _readyLink;
@@ -42,41 +45,107 @@ public sealed class NativeWfdManager
     /// <summary>手机通过标准 P2P 接入后的回调（TCP 控制通道接管，不再依赖 BLE）。</summary>
     public Func<NativeLink, Task>? OnPhoneConnected;
 
-    /// <summary>启动常驻原生 WFD GO 广告与连接监听。</summary>
+    /// <summary>启动常驻原生 WFD GO 广告与连接监听，并挂上 8 秒自愈看门狗。</summary>
     public void Start()
     {
-        if (_publisher != null) return;
+        lock (_gate)
+        {
+            if (_publisher != null) return;
+            EnsureStartedLocked();
+            if (_watchdogCts == null)
+            {
+                var cts = new CancellationTokenSource();
+                _watchdogCts = cts;
+                _ = Task.Run(() => WatchdogLoopAsync(cts.Token));
+            }
+        }
+    }
+
+    private void EnsureStartedLocked()
+    {
         try
         {
-            _publisher = new WiFiDirectAdvertisementPublisher();
-            _publisher.Advertisement.IsAutonomousGroupOwnerEnabled = true;
-            _publisher.Advertisement.ListenStateDiscoverability =
+            var pub = new WiFiDirectAdvertisementPublisher();
+            pub.Advertisement.IsAutonomousGroupOwnerEnabled = true;
+            pub.Advertisement.ListenStateDiscoverability =
                 WiFiDirectAdvertisementListenStateDiscoverability.Intensive;
-            _publisher.StatusChanged += (_, e) => AppLog.Info($"Native WFD GO 发布状态: {e.Status}");
-            _publisher.Start();
-            AppLog.Info($"Native WFD GO 广告已启动: status={_publisher.Status}");
+            pub.StatusChanged += (_, e) =>
+            {
+                AppLog.Info($"Native WFD GO 发布状态: {e.Status}");
+                // 非主动停止导致的 Aborted/Stopped：延迟自动重建 GO 广告，避免手机再也找不到电脑
+                if (e.Status != WiFiDirectAdvertisementPublisherStatus.Started) ScheduleRecover();
+            };
+            pub.Start();
+            _publisher = pub;
+            AppLog.Info($"Native WFD GO 广告已启动: status={pub.Status}");
 
-            _listener = new WiFiDirectConnectionListener();
-            _listener.ConnectionRequested += OnConnectionRequested;
-            AppLog.Info("Native WFD 连接监听已启动");
+            if (_listener == null)
+            {
+                _listener = new WiFiDirectConnectionListener();
+                _listener.ConnectionRequested += OnConnectionRequested;
+                AppLog.Info("Native WFD 连接监听已启动");
+            }
         }
         catch (Exception ex)
         {
             AppLog.Info("Native WFD GO 启动异常: " + ex);
-            Stop();
+            try { _publisher?.Stop(); } catch { }
+            _publisher = null;
+        }
+    }
+
+    private void ScheduleRecover()
+    {
+        if (Interlocked.Exchange(ref _recovering, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(3000);
+                RecoverPublisher();
+            }
+            finally { Interlocked.Exchange(ref _recovering, 0); }
+        });
+    }
+
+    private void RecoverPublisher()
+    {
+        lock (_gate)
+        {
+            if (_watchdogCts == null || _watchdogCts.IsCancellationRequested) return;
+            if (_publisher != null && _publisher.Status == WiFiDirectAdvertisementPublisherStatus.Started) return;
+            AppLog.Info("Native WFD 看门狗恢复 GO 广告（当前 " + (_publisher?.Status.ToString() ?? "null") + "）");
+            try { _publisher?.Stop(); } catch { }
+            _publisher = null;
+            EnsureStartedLocked();
+        }
+    }
+
+    private async Task WatchdogLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Task.Delay(8000, ct); }
+            catch (OperationCanceledException) { break; }
+            RecoverPublisher();
         }
     }
 
     public void Stop()
     {
-        try
+        lock (_gate)
         {
-            if (_listener != null) _listener.ConnectionRequested -= OnConnectionRequested;
-            _listener = null;
+            try { _watchdogCts?.Cancel(); } catch { }
+            _watchdogCts = null;
+            try
+            {
+                if (_listener != null) _listener.ConnectionRequested -= OnConnectionRequested;
+                _listener = null;
+            }
+            catch { }
+            try { _publisher?.Stop(); } catch { }
+            _publisher = null;
         }
-        catch { }
-        try { _publisher?.Stop(); } catch { }
-        _publisher = null;
         lock (_reqLock)
         {
             _pendingLink?.TrySetCanceled();

@@ -35,7 +35,15 @@ internal static class Program
         // 必须在构造 ApplicationContext 之前安装 WinForms 同步上下文，
         // 否则 _uiContext.Post 会把弹窗/设备选择器投递到线程池，造成窗口空白或假死。
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-        Application.Run(new MainApplicationContext(args));
+        try
+        {
+            Application.Run(new MainApplicationContext(args));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Info("启动失败: " + ex);
+            try { MessageBox.Show("sender 启动失败：" + ex.Message, "sender", MessageBoxButtons.OK, MessageBoxIcon.Error); } catch { }
+        }
     }
 
     /// <summary>硬件自检：验证 WinRT BLE GATT 服务与广播扫描在本机是否可用。</summary>

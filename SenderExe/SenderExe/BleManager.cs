@@ -106,7 +106,7 @@ public sealed class BleManager
     private readonly Dictionary<string, BleLink> _links = new();
     private readonly SemaphoreSlim _connectLock = new(1, 1);
     private ulong _localAddress;
-    private bool _stopping;
+    private volatile bool _stopping;
     private DateTime _lastAdvLog;
 
     public event Action<BlePeer>? PeerUpdated;

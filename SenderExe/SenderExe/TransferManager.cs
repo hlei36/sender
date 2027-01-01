@@ -92,21 +92,25 @@ public static class TransferManager
             var buffer = new byte[dfile ? DFileV2.ContentChunk : 64 * 1024];
             ushort fileId = 0;
             var writer = new FrameBatchWriter(stream);
+            // 会话级复用加密器：整次传输只做一次密钥导入，帧密文写入复用缓冲，避免每帧分配
+            using var encoder = dfile ? new DFileV2.FrameWriter(key!) : null;
             foreach (var file in items)
             {
                 t.ThrowIfCancellationRequested();
                 fileId++;
-                await Protocol.WriteJsonAsync(stream, new { t = "file", n = file.Name, s = file.Length }, t);
-                idle.Bump();
                 using var fs = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                // 以实际打开后的文件长度作为声明大小，避免 FileInfo 缓存长度与真实内容不一致导致接收端帧错位
+                long declaredSize = fs.Length;
+                await Protocol.WriteJsonAsync(stream, new { t = "file", n = file.Name, s = declaredSize }, t);
+                idle.Bump();
                 uint seq = 0;
                 int read;
                 while ((read = await fs.ReadAsync(buffer, t)) > 0)
                 {
                     if (dfile)
                     {
-                        var frame = DFileV2.BuildDataFrame(fileId, seq++, fileId, buffer.AsSpan(0, read), key!);
-                        await writer.WriteAsync(frame, t);
+                        int len = encoder!.WriteDataFrame(fileId, seq++, fileId, buffer.AsSpan(0, read));
+                        await writer.WriteAsync(encoder.Buffer, len, t);
                     }
                     else
                     {
@@ -118,11 +122,12 @@ public static class TransferManager
                 }
                 if (dfile)
                 {
-                    await writer.WriteAsync(DFileV2.BuildDoneFrame(fileId), t);
+                    int doneLen = encoder!.WriteDoneFrame(fileId);
+                    await writer.WriteAsync(encoder.Buffer, doneLen, t);
                 }
                 await writer.FlushAsync(t);
                 idle.Bump();
-                AppLog.Info($"发送完成文件 {fileId}/{items.Count} {file.Name} ({file.Length} 字节) 累计={sent}");
+                AppLog.Info($"发送完成文件 {fileId}/{items.Count} {file.Name} ({declaredSize} 字节) 累计={sent}");
             }
             await Protocol.WriteJsonAsync(stream, new { t = "done" }, t);
             idle.Bump();
@@ -199,10 +204,13 @@ public static class TransferManager
     {
         using var idle = new IdleGuard(ct, 25);
         var t = idle.Token;
+        // 读方向加 64 KB 缓冲：JSON 控制行与 DFile 帧头/载荷都从缓冲读取，显著减少 socket 读次数。
+        // 这里故意不 Dispose（BufferedStream.Dispose 会关闭底层流），调用方在接收结束后还要在同一流上写 result。
+        var input = new BufferedStream(stream, 64 * 1024);
         try
         {
             Directory.CreateDirectory(saveDir);
-            string? beginLine = await Protocol.ReadLineAsync(stream, t);
+            string? beginLine = await Protocol.ReadLineAsync(input, t);
             idle.Bump();
             if (beginLine == null) throw new IOException("连接已断开，未收到开始帧");
             using var beginDoc = JsonDocument.Parse(beginLine);
@@ -217,10 +225,12 @@ public static class TransferManager
             long received = 0;
             var saved = new List<string>();
             var buffer = new byte[dfile ? DFileV2.ContentChunk : 64 * 1024];
+            // 会话级复用解密器：整次传输只做一次密钥导入，密文解密写入复用缓冲，避免每帧分配
+            using var reader = dfile ? new DFileV2.FrameReader(key!) : null;
             for (int i = 0; i < count; i++)
             {
                 t.ThrowIfCancellationRequested();
-                string? headerLine = await Protocol.ReadLineAsync(stream, t)
+                string? headerLine = await Protocol.ReadLineAsync(input, t)
                     ?? throw new IOException("接收文件头时连接断开");
                 idle.Bump();
                 using var header = JsonDocument.Parse(headerLine);
@@ -242,25 +252,23 @@ public static class TransferManager
                         ushort fileId = (ushort)(i + 1);
                         while (left > 0)
                         {
-                            var frame = await DFileV2.ReadFrameAsync(stream, t)
-                                ?? throw new IOException("DFile 数据帧提前结束");
+                            if (!await reader!.ReadFrameAsync(input, t))
+                                throw new IOException("DFile 数据帧提前结束");
                             idle.Bump();
-                            if (frame.Header.Kind != DFileV2.KindData)
+                            if (reader.Header.Kind != DFileV2.KindData)
                                 throw new IOException("协议错误：期望 DFile DATA 帧");
-                            var (fid, seq, plain) = DFileV2.ParseDataFrame(frame.Payload, key!);
-                            if (fid != fileId || seq != expectedSeq)
-                                throw new IOException("DFile 帧序号或文件序号不匹配");
+                            int n = reader.DecryptData(fileId, expectedSeq);
                             expectedSeq++;
-                            if (plain.Length > left) throw new IOException("DFile 数据超出声明文件大小");
-                            await fs.WriteAsync(plain, t);
-                            left -= plain.Length;
-                            received += plain.Length;
+                            if (n > left) throw new IOException("DFile 数据超出声明文件大小");
+                            await fs.WriteAsync(reader.Content, t);
+                            left -= n;
+                            received += n;
                             if (expectedBytes > 0) progress?.Report(Math.Min(0.999, (double)received / expectedBytes));
                         }
-                        var doneFrame = await DFileV2.ReadFrameAsync(stream, t)
-                            ?? throw new IOException("DFile DONE 帧缺失");
+                        if (!await reader!.ReadFrameAsync(input, t))
+                            throw new IOException("DFile DONE 帧缺失");
                         idle.Bump();
-                        if (doneFrame.Header.Kind != DFileV2.KindDoneAck)
+                        if (reader.Header.Kind != DFileV2.KindDoneAck)
                             throw new IOException("协议错误：期望 DFile DONE 帧");
                     }
                     else
@@ -268,7 +276,7 @@ public static class TransferManager
                         while (left > 0)
                         {
                             int toRead = (int)Math.Min(buffer.Length, left);
-                            await Protocol.ReadExactlyAsync(stream, buffer, toRead, t);
+                            await Protocol.ReadExactlyAsync(input, buffer, toRead, t);
                             idle.Bump();
                             await fs.WriteAsync(buffer.AsMemory(0, toRead), t);
                             left -= toRead;
@@ -291,7 +299,7 @@ public static class TransferManager
                 AppLog.Info($"接收完成文件 {saved.Count}/{count} {name} ({size} 字节) 累计={received}");
             }
 
-            string? doneLine = await Protocol.ReadLineAsync(stream, t)
+            string? doneLine = await Protocol.ReadLineAsync(input, t)
                 ?? throw new IOException("等待传输结束帧时断开");
             idle.Bump();
             using var doneDoc = JsonDocument.Parse(doneLine);
@@ -358,11 +366,11 @@ public static class TransferManager
 
         public FrameBatchWriter(Stream stream) => _stream = stream;
 
-        public async Task WriteAsync(byte[] frame, CancellationToken ct)
+        public async Task WriteAsync(byte[] frame, int length, CancellationToken ct)
         {
-            if (_buffer.Length + frame.Length > BatchLimit)
+            if (_buffer.Length + length > BatchLimit)
                 await FlushAsync(ct);
-            _buffer.Write(frame, 0, frame.Length);
+            _buffer.Write(frame, 0, length);
         }
 
         public async Task FlushAsync(CancellationToken ct)
@@ -400,11 +408,23 @@ public static class TransferManager
         return m;
     }
 
-    private static string SanitizeFileName(string name)
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    internal static string SanitizeFileName(string name)
     {
         name = Path.GetFileName(name.Replace('\\', '/'));
         foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
-        return string.IsNullOrWhiteSpace(name) || name is "." or ".." ? "file" : name;
+        // Windows 不允许文件名以空格或点结尾，且 CON/NUL/COM1 等保留名无法创建文件
+        name = name.TrimEnd(' ', '.');
+        if (string.IsNullOrWhiteSpace(name) || name is "." or "..") return "file";
+        string stem = Path.GetFileNameWithoutExtension(name);
+        if (ReservedDeviceNames.Contains(stem)) name = "_" + name;
+        return name;
     }
 
     private static string MakeUniquePath(string dir, string name)

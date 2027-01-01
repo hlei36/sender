@@ -15,7 +15,7 @@ public sealed class MainApplicationContext : ApplicationContext
     private NativeWfdManager.NativeLink? _activeNativeLink;
     private string _activePeerName = "";
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly TcpListener _ipc;
+    private readonly TcpListener? _ipc;
     private readonly object _sessionLock = new();
     private readonly SynchronizationContext _uiContext;
 
@@ -29,23 +29,20 @@ public sealed class MainApplicationContext : ApplicationContext
     private string[] _pickerFiles = Array.Empty<string>();
     private string _activeSendPeerIdentity = "";
     private bool _tcpStarted;
-    private int _wifiPhaseStarted;
+    /// <summary>电脑→手机方向已发出 P2P 邀请（此后 BLE 断开属于正常现象，不得取消会话）。</summary>
+    private bool _p2pInvited;
     private string _sessionId = "";
     private string? _peerFailReason;
     private CancellationTokenSource? _phaseTimeoutCts;
-    private TaskCompletionSource<bool>? _completionWaiter;
-    private double _remoteProgress = -1;
-    private DateTime _remoteProgressAt = DateTime.MinValue;
-    private double _lastBleProgressSent = -1;
-    private DateTime _lastBleProgressSentAt = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _peerRefreshTimer = new() { Interval = 2000 };
 
     public MainApplicationContext(string[] args)
     {
         _uiContext = SynchronizationContext.Current ?? new SynchronizationContext();
         string exe = Environment.ProcessPath ?? Application.ExecutablePath;
-        ShellIntegration.RegisterShellMenu(exe);
-        ShellIntegration.SetAutoStart(true, exe);
+        // 注册表操作失败（受限环境/安全软件拦截）不得阻断启动
+        try { ShellIntegration.RegisterShellMenu(exe); } catch (Exception ex) { AppLog.Info("注册右键菜单异常: " + ex.Message); }
+        EnsureInitialAutoStart(exe);
 
         var menu = new ContextMenuStrip();
         var miOpen = new ToolStripMenuItem("选择手机发送文件");
@@ -57,7 +54,7 @@ public sealed class MainApplicationContext : ApplicationContext
             catch { }
         };
         var miAuto = new ToolStripMenuItem("开机自动启动") { Checked = ShellIntegration.IsAutoStartEnabled() };
-        miAuto.Click += (_, _) => { ShellIntegration.SetAutoStart(!miAuto.Checked, exe); miAuto.Checked = !miAuto.Checked; };
+        miAuto.Click += (_, _) => { ShellIntegration.SetAutoStart(!miAuto.Checked, exe); miAuto.Checked = ShellIntegration.IsAutoStartEnabled(); };
         var miExit = new ToolStripMenuItem("退出");
         miExit.Click += (_, _) => ExitApplication();
         menu.Items.AddRange(new ToolStripItem[] { miOpen, miFolder, miAuto, new ToolStripSeparator(), miExit });
@@ -89,8 +86,12 @@ public sealed class MainApplicationContext : ApplicationContext
         };
         _peerRefreshTimer.Start();
 
-        _ipc = StartIpcListener();
-        _ = IpcLoopAsync();
+        // IPC 仅用于向已运行实例转发 --share 参数；端口全部被占时降级为无单实例转发继续运行
+        TcpListener? ipc = null;
+        try { ipc = StartIpcListener(); }
+        catch (Exception ex) { AppLog.Info("IPC 监听启动失败（仅影响单实例转发）: " + ex.Message); }
+        _ipc = ipc;
+        if (_ipc != null) _ = IpcLoopAsync();
 
         // 常驻原生 Wi-Fi Direct GO 广告：手机用标准 P2P 协商接入，不使用热点兼容模式
         _nativeWfd.OnPhoneConnected = HandleNativePhoneAsync;
@@ -119,6 +120,23 @@ public sealed class MainApplicationContext : ApplicationContext
         }
     }
 
+    /// <summary>
+    /// 首次运行默认开启开机自启；之后完全由托盘菜单开关控制，用户在菜单取消勾选后重启不会再被强制打开。
+    /// </summary>
+    private static void EnsureInitialAutoStart(string exe)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sender");
+            Directory.CreateDirectory(dir);
+            string marker = Path.Combine(dir, "autostart_initialized");
+            if (File.Exists(marker)) return;
+            if (!ShellIntegration.IsAutoStartEnabled()) ShellIntegration.SetAutoStart(true, exe);
+            File.WriteAllText(marker, "1");
+        }
+        catch (Exception ex) { AppLog.Info("初始化开机自启失败: " + ex.Message); }
+    }
+
     private static string[] ParseShareArgs(string[] args)
     {
         int idx = Array.IndexOf(args, "--share");
@@ -128,6 +146,7 @@ public sealed class MainApplicationContext : ApplicationContext
 
     private async Task IpcLoopAsync()
     {
+        if (_ipc == null) return;
         while (!_shutdown.IsCancellationRequested)
         {
             try
@@ -269,8 +288,8 @@ public sealed class MainApplicationContext : ApplicationContext
 
     private void Ble_LinkClosed(BleLink link)
     {
-        // 仅在握手/等待确认阶段因蓝牙断开而终止；TCP 传输阶段保持 Wi-Fi Direct 传输不受 BLE 断开影响
-        if (_busy && !_tcpStarted && ReferenceEquals(link, _sessionLink))
+        // 仅在握手/等待确认阶段因蓝牙断开而终止；一旦进入 P2P/TCP 阶段，BLE 断开属于正常现象，不影响传输
+        if (_busy && !_tcpStarted && !_p2pInvited && ReferenceEquals(link, _sessionLink))
         {
             string? peerFail = _peerFailReason;
             AppLog.Info("握手阶段 BLE 链路断开，结束本次会话");
@@ -283,10 +302,14 @@ public sealed class MainApplicationContext : ApplicationContext
         }
     }
 
+    /// <summary>
+    /// 会话内消息必须携带非空且与当前会话一致的 sid，且当前确实有活动会话。
+    /// 拒绝空 sid 可防止附近任意蓝牙设备发一条消息就取消或干扰正在进行的传输。
+    /// </summary>
     private bool IsSessionMessage(JsonElement root)
     {
         string sid = Protocol.GetString(root, "sid");
-        return string.IsNullOrEmpty(sid) || sid == _sessionId;
+        return _busy && !string.IsNullOrEmpty(sid) && sid == _sessionId;
     }
 
     private void Ble_Message(BleLink link, byte[] data)
@@ -312,42 +335,17 @@ public sealed class MainApplicationContext : ApplicationContext
                 case "hello_ack":
                     link.PeerName = Protocol.GetString(root, "name", link.PeerName);
                     break;
-                case "start":
-                    if (Protocol.GetString(root, "dir") == "p2c")
-                        _ = HandleIncomingFromPhoneAsync(link, root.Clone());
-                    break;
-                case "decision":
-                    if (IsSessionMessage(root)) _ = HandleDecisionAsync(link, root.Clone());
-                    break;
-                case "wifi":
-                    if (IsSessionMessage(root)) _ = HandleWifiFromPhoneAsync(link, root.Clone());
-                    break;
-                case "progress":
-                    if (IsSessionMessage(root) && Protocol.GetString(root, "dir") == "c2p")
-                    {
-                        // 手机（接收方）回报进度，电脑发送环以此为权威口径，保证双端百分比一致
-                        double p = Math.Clamp(Protocol.GetDouble(root, "p", -1), 0, 1);
-                        _remoteProgress = p;
-                        _remoteProgressAt = DateTime.UtcNow;
-                        if (_picker != null && !_picker.IsDisposed)
-                            _picker.UpdateSendRing(_activeSendPeerIdentity, p, p >= 1 ? "手机已确认接收完成…" : $"正在发送… {p * 100:0}%");
-                    }
-                    break;
+                // 说明：v2.0.9+ 的传输控制（start/decision/ready/result）全部走 Wi-Fi Direct P2P TCP 通道，
+                // 旧版经 BLE 传输的 start/decision/wifi/progress 兼容路径已移除；BLE 仅用于发现、心跳与 wfd_invite 邀请。
                 case "result":
                 {
                     if (!IsSessionMessage(root)) break;
                     bool ok = Protocol.GetBool(root, "ok");
                     string msg = Protocol.GetString(root, "msg", ok ? "传输完成" : "传输失败");
-                    AppLog.Info($"收到对方 result: ok={ok}, msg={msg}");
-                    if (ok)
+                    AppLog.Info($"收到手机 BLE result: ok={ok}, msg={msg}");
+                    // 成功回执以 TCP 通道为准，这里只处理失败：立即停止本地会话，避免继续写已断开的套接字
+                    if (!ok)
                     {
-                        if (!_tcpStarted) _picker?.SetStatus(msg);
-                        // 手机已确认文件落盘：立即唤醒电脑端「等待对方确认」任务，保证双端同步结束
-                        _completionWaiter?.TrySetResult(true);
-                    }
-                    else
-                    {
-                        // 对方主动报错时立即停止本地传输，避免继续写已断开的套接字产生二次错误并反向覆盖对方提示
                         _peerFailReason = msg;
                         _transferCts?.Cancel();
                         _sessionCts?.Cancel();
@@ -401,7 +399,9 @@ public sealed class MainApplicationContext : ApplicationContext
             _pendingSendFiles = items.Select(f => f.FullName).ToList();
 
             // 仅通过 BLE 发送极短的 P2P 邀请，随后手机发起原生 Wi-Fi Direct 接入，
-            // 文件列表、确认与传输全部走 P2P TCP 控制通道
+            // 文件列表、确认与传输全部走 P2P TCP 控制通道。
+            // 邀请发出后 BLE 断开属于正常现象（P2P 与 BLE 共存时蓝牙栈常会断开），不再视为握手失败。
+            _p2pInvited = true;
             await link.SendJsonAsync(new
             {
                 t = "wfd_invite",
@@ -422,97 +422,6 @@ public sealed class MainApplicationContext : ApplicationContext
         }
     }
 
-    private Task HandleDecisionAsync(BleLink link, JsonElement root)
-    {
-        if (!Protocol.GetBool(root, "ok"))
-        {
-            EndSession();
-            _picker?.SetStatus("手机端已拒绝接收");
-            return Task.CompletedTask;
-        }
-        if (_tcpStarted) return Task.CompletedTask;
-        _picker?.UpdateSendRing(_activeSendPeerIdentity, -1, "手机已接受，等待手机建立 Wi-Fi Direct 组…");
-        return Task.CompletedTask;
-    }
-
-    private async Task HandleWifiFromPhoneAsync(BleLink link, JsonElement root)
-    {
-        if (_pendingSendFiles == null || _sessionCts == null || _tcpStarted) return;
-        if (Interlocked.Exchange(ref _wifiPhaseStarted, 1) != 0) return; // 防止重复 wifi 消息并发启动两次 Wi-Fi 连接
-
-        var cts = _sessionCts!;
-        var token = cts.Token;
-        string sid = _sessionId;
-        string[] filesSnapshot = _pendingSendFiles.ToArray();
-        var wifi = Protocol.GetWifi(root);
-        if (wifi == null)
-        {
-            EndSessionIfCurrent(cts);
-            _picker?.SetStatus("Wi-Fi 参数无效，已取消");
-            return;
-        }
-
-        int port = wifi.Port > 0 ? wifi.Port : Protocol.TcpPort;
-        IPAddress localIp, remoteIp;
-        try
-        {
-            using var wlanCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            wlanCts.CancelAfter(TimeSpan.FromSeconds(40));
-            _picker?.UpdateSendRing(_activeSendPeerIdentity, -1, "正在等待手机通过原生 Wi-Fi Direct 接入…");
-            var nativeLink = await _nativeWfd.WaitForPhoneAsync(wlanCts.Token);
-            TrackNativeLink(nativeLink);
-            localIp = nativeLink.LocalIp;
-            remoteIp = nativeLink.RemoteIp;
-
-            token.ThrowIfCancellationRequested();
-            _tcpStarted = true;
-            try { _phaseTimeoutCts?.Cancel(); } catch { }
-
-            string identity = _activeSendPeerIdentity;
-            _picker?.UpdateSendRing(identity, 0, $"开始发送 {filesSnapshot.Length} 个文件…");
-            using var linkedTransferCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            _transferCts = linkedTransferCts;
-            var progress = new Progress<double>(p =>
-            {
-                // 双端统一按实际已传输字节 / 总字节计算进度，不做 BLE 回报钳制
-                _picker?.UpdateSendRing(identity, Math.Min(0.999, p), $"正在发送… {p * 100:0}%");
-            });
-            var waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _completionWaiter = waiter;
-            var result = await TransferManager.SendFilesAsync(localIp, remoteIp, port, filesSnapshot, progress, linkedTransferCts.Token, sid);
-            _picker?.UpdateSendRing(identity, 0.999, "已传完，等待手机确认保存…");
-            await TrySend(link, new { t = "result", ok = result.Ok, sid, msg = result.Message });
-            // 等待手机 BLE result 确认落盘后再显示「发送完成」，避免电脑先结束而手机仍在接收中
-            try
-            {
-                await Task.WhenAny(waiter.Task, Task.Delay(TimeSpan.FromSeconds(8), linkedTransferCts.Token));
-            }
-            catch (OperationCanceledException) { }
-            finally { if (ReferenceEquals(_completionWaiter, waiter)) _completionWaiter = null; }
-            if (waiter.Task.IsCompletedSuccessfully)
-                _picker?.UpdateSendRing(identity, 1, "手机已确认保存，发送完成");
-            if (ReferenceEquals(_sessionCts, cts))
-            {
-                ShowTrayTip(result.Ok ? result.Message + "，发送完成" : "发送未完成：" + result.Message);
-                EndSessionIfCurrent(cts);
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLog.Info("HandleWifiFromPhoneAsync 异常结束: " + ex);
-            if (token.IsCancellationRequested || !ReferenceEquals(_sessionCts, cts))
-            {
-                // 会话已被对方失败/取消处理过，不再覆盖状态或反向发送 result 造成互相覆盖
-                return;
-            }
-            string friendly = ex is OperationCanceledException ? "传输已取消" : TransferManager.DescribeNetException(ex);
-            await TrySend(link, new { t = "result", ok = false, sid, msg = friendly });
-            EndSessionIfCurrent(cts);
-            _picker?.SetStatus("发送失败：" + friendly);
-            ShowTrayTip("发送失败：" + friendly);
-        }
-    }
-
     // ==================== 原生 Wi-Fi Direct P2P 建立后的 TCP 控制通道 ====================
     /// <summary>
     /// 手机以标准 Wi-Fi Direct P2P Client 接入本机 GO 后，控制与文件全部走 P2P TCP，
@@ -520,10 +429,17 @@ public sealed class MainApplicationContext : ApplicationContext
     /// </summary>
     private async Task HandleNativePhoneAsync(NativeWfdManager.NativeLink link)
     {
-        IPAddress? localIp = null;
+        TcpClient? tcp = null;
+        CancellationTokenSource? ownedCts = null;
+        IncomingPopupForm? popup = null;
+        bool sendDirection = false;
         try
         {
+            // 电脑 -> 手机：只有发送会话仍然存活时才复用该 P2P 连接
+            sendDirection = _pendingSendFiles != null && _sessionCts != null;
+            if (sendDirection) ownedCts = _sessionCts;
             AppLog.Info($"Native WFD TCP 通道启动: local={link.LocalIp} phone={link.RemoteIp} pendingSendFiles={_pendingSendFiles?.Count ?? -1} busy={_busy}");
+
             // 手机正在建立 TCP 监听，稍等后重试连接
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
             connectCts.CancelAfter(TimeSpan.FromSeconds(20));
@@ -545,22 +461,29 @@ public sealed class MainApplicationContext : ApplicationContext
                 }
             }
             if (client == null) throw new IOException("无法连接手机 Wi-Fi Direct TCP 服务");
-            using var tcp = client;
-            localIp = link.LocalIp;
+            tcp = client;
+            TrackNativeLink(link);
             var stream = tcp.GetStream();
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
             var token = sessionCts.Token;
             await Protocol.WriteJsonAsync(stream, new { t = "hello", id = Protocol.LocalDeviceId, name = Protocol.LocalName }, token);
 
-            // 电脑 -> 手机：复用已建立的 P2P TCP 通道发送文件列表并等待手机确认
-            if (_pendingSendFiles != null)
+            // 电脑 -> 手机：P2P TCP 通道发送文件列表并等待手机确认，全部控制与文件都走 TCP
+            if (sendDirection)
             {
-                var sendCts = _sessionCts!;
+                var sendCts = ownedCts!;
                 var sendToken = CancellationTokenSource.CreateLinkedTokenSource(sendCts.Token, _shutdown.Token).Token;
-                string[] filesSnapshot = _pendingSendFiles.ToArray();
+                string[] filesSnapshot = _pendingSendFiles!.ToArray();
                 string identity = _activeSendPeerIdentity;
                 string sendSid = _sessionId;
-                string? readyLine = await Protocol.ReadLineAsync(stream, sendToken);
+                // P2P TCP 已建立，取消「等待手机响应」阶段超时；确认等待由手机 75 秒超时兜底
+                try { _phaseTimeoutCts?.Cancel(); } catch { }
+                string? readyLine;
+                using (var readyCts = CancellationTokenSource.CreateLinkedTokenSource(sendToken))
+                {
+                    readyCts.CancelAfter(TimeSpan.FromSeconds(15));
+                    readyLine = await Protocol.ReadLineAsync(stream, readyCts.Token);
+                }
                 if (readyLine == null) throw new IOException("手机未发送就绪信号");
                 await Protocol.WriteJsonAsync(stream, new
                 {
@@ -569,31 +492,69 @@ public sealed class MainApplicationContext : ApplicationContext
                     count = filesSnapshot.Length,
                     files = filesSnapshot.Select(f => new { n = Path.GetFileName(f), s = new FileInfo(f).Length }).ToArray()
                 }, sendToken);
-                string? decisionLine = await Protocol.ReadLineAsync(stream, sendToken)
-                    ?? throw new IOException("等待手机接收确认时连接断开");
+                string? decisionLine;
+                using (var decisionCts = CancellationTokenSource.CreateLinkedTokenSource(sendToken))
+                {
+                    // 手机侧确认弹窗最长 75 秒自动拒绝，这里给 90 秒余量，避免无限等待
+                    decisionCts.CancelAfter(TimeSpan.FromSeconds(90));
+                    decisionLine = await Protocol.ReadLineAsync(stream, decisionCts.Token);
+                }
+                if (decisionLine == null) throw new IOException("等待手机接收确认时连接断开");
                 using var decisionDoc = JsonDocument.Parse(decisionLine);
                 if (!Protocol.GetBool(decisionDoc.RootElement, "ok"))
                 {
-                    ShowTrayTip("手机端已拒绝接收");
                     EndSessionIfCurrent(sendCts);
+                    _picker?.SetStatus("手机端已拒绝接收");
+                    ShowTrayTip("手机端已拒绝接收");
                     return;
                 }
                 _tcpStarted = true;
-                try { _phaseTimeoutCts?.Cancel(); } catch { }
                 _picker?.UpdateSendRing(identity, 0, $"开始发送 {filesSnapshot.Length} 个文件…");
                 var sendProgress = new Progress<double>(p =>
                     _picker?.UpdateSendRing(identity, Math.Min(0.999, p), $"正在发送… {p * 100:0}%"));
                 var sendResult = await TransferManager.SendStreamAsync(stream, filesSnapshot, sendProgress, sendToken, sendSid);
                 _picker?.UpdateSendRing(identity, 0.999, "已传完，等待手机确认保存…");
-                string? resLine = await Protocol.ReadLineAsync(stream, sendToken);
-                bool phoneOk = resLine != null && resLine.Contains("\"ok\":true");
-                _picker?.UpdateSendRing(identity, 1, phoneOk ? "手机已确认保存，发送完成" : "发送已完成");
-                ShowTrayTip(sendResult.Ok ? sendResult.Message + "，发送完成" : "发送未完成：" + sendResult.Message);
+                string? resLine = null;
+                try
+                {
+                    using var resCts = CancellationTokenSource.CreateLinkedTokenSource(sendToken);
+                    resCts.CancelAfter(TimeSpan.FromSeconds(60));
+                    resLine = await Protocol.ReadLineAsync(stream, resCts.Token);
+                }
+                catch (OperationCanceledException) when (!sendToken.IsCancellationRequested)
+                {
+                    AppLog.Info("等待手机 result 确认超时，按已传完处理");
+                }
+                string? phoneMsg = null;
+                if (!string.IsNullOrWhiteSpace(resLine))
+                {
+                    try
+                    {
+                        using var resDoc = JsonDocument.Parse(resLine);
+                        phoneMsg = Protocol.GetString(resDoc.RootElement, "msg");
+                    }
+                    catch { }
+                }
+                // 手机显式回 ok=false 才算手机端失败；仅超时未回执视为已传完
+                bool phoneFailed = resLine != null && resLine.Contains("\"ok\":false");
+                bool allOk = sendResult.Ok && !phoneFailed;
+                if (allOk) _picker?.UpdateSendRing(identity, 1, "手机已确认保存，发送完成");
                 EndSessionIfCurrent(sendCts);
+                string summary = allOk
+                    ? sendResult.Message + "，发送完成"
+                    : "发送未完成：" + (phoneFailed && !string.IsNullOrEmpty(phoneMsg) ? phoneMsg : sendResult.Message);
+                _picker?.SetStatus(summary);
+                ShowTrayTip(summary);
                 return;
             }
 
-            string? startLine = await Protocol.ReadLineAsync(stream, token);
+            string? startLine;
+            using (var startCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                // 残留/无效 P2P 连接不应无限期占用任务：15 秒内收不到传输请求即放弃
+                startCts.CancelAfter(TimeSpan.FromSeconds(15));
+                startLine = await Protocol.ReadLineAsync(stream, startCts.Token);
+            }
             if (startLine == null) throw new IOException("手机未发送传输请求");
             using var startDoc = JsonDocument.Parse(startLine);
             var root = startDoc.RootElement;
@@ -604,18 +565,18 @@ public sealed class MainApplicationContext : ApplicationContext
                 await Protocol.WriteJsonAsync(stream, new { t = "decision", ok = false, sid }, token);
                 return;
             }
-            var cts = _sessionCts!;
+            ownedCts = _sessionCts!;
+            var cts = ownedCts;
             var sessionToken = cts.Token;
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(sessionToken, _shutdown.Token);
             token = linked.Token;
-            TrackNativeLink(link);
             var files = Protocol.GetFiles(root);
             long expected = files.Sum(f => f.Size);
             string senderName = Protocol.GetString(root, "name");
             if (string.IsNullOrWhiteSpace(senderName)) senderName = link.RemoteIp.ToString();
             AppLog.Info($"TCP 收到手机 start: sid={sid} files={files.Count} name={senderName}");
 
-            var popup = await CreateIncomingPopupAsync(senderName, files.Count, expected);
+            popup = await CreateIncomingPopupAsync(senderName, files.Count, expected);
             _incoming = popup;
             popup.FormClosed += (_, _) => { if (ReferenceEquals(_incoming, popup)) _incoming = null; };
             using var reg = sessionToken.Register(() =>
@@ -626,9 +587,10 @@ public sealed class MainApplicationContext : ApplicationContext
             if (decision == null)
             {
                 await Protocol.WriteJsonAsync(stream, new { t = "decision", ok = false, sid }, token);
-                EndSessionIfCurrent(_sessionCts!);
+                EndSessionIfCurrent(cts);
                 return;
             }
+            if (token.IsCancellationRequested || !ReferenceEquals(_sessionCts, cts)) return;
             string saveDir = decision.Length == 0 ? SenderConfig.DefaultSaveDirectory : decision;
             await Protocol.WriteJsonAsync(stream, new { t = "decision", ok = true, sid }, token);
             await Protocol.WriteJsonAsync(stream, new { t = "ready", dir = "p2c", sid }, token);
@@ -638,14 +600,45 @@ public sealed class MainApplicationContext : ApplicationContext
             var progress = new Progress<double>(p => popup.UpdateProgress(p));
             var result = await TransferManager.ReceiveStreamAsync(stream, saveDir, expected, progress, token, sid);
             await Protocol.WriteJsonAsync(stream, new { t = "result", ok = result.Ok, sid, msg = result.Message }, token);
-            ShowTrayTip(result.Ok ? result.Message : "接收失败：" + result.Message);
+            // 先解除「会话取消自动关窗」绑定并展示完成态，再结束会话，否则完成弹窗会被立即关掉
+            reg.Dispose();
+            if (!popup.IsDisposed) popup.ShowFinished(result.Message, saveDir);
+            ShowTrayTip(result.Message);
             EndSessionIfCurrent(cts);
         }
         catch (Exception ex)
         {
             AppLog.Info("Native WFD TCP 通道异常: " + ex);
-            // 传输结束后的残留 P2P 重连请求不应污染托盘状态
-            if (_busy) _picker?.SetStatus("原生 Wi-Fi Direct 传输失败：" + TransferManager.DescribeNetException(ex));
+            string friendly = ex is OperationCanceledException ? "传输已取消" : TransferManager.DescribeNetException(ex);
+            // 只有本次确实持有会话时才负责报错与复位；残留 P2P 重连等无会话错误只记日志，避免污染托盘状态
+            bool ownsSession = ownedCts != null && ReferenceEquals(_sessionCts, ownedCts);
+            if (!ownsSession) return;
+            if (!string.IsNullOrEmpty(_peerFailReason)) friendly = _peerFailReason!;
+            if (!string.IsNullOrEmpty(friendly) && tcp != null)
+            {
+                try
+                {
+                    using var notifyCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await Protocol.WriteJsonAsync(tcp.GetStream(), new { t = "result", ok = false, sid = _sessionId, msg = friendly }, notifyCts.Token);
+                }
+                catch { }
+            }
+            if (popup != null && !popup.IsDisposed) popup.ShowError("接收失败：" + friendly);
+            EndSessionIfCurrent(ownedCts!);
+            if (sendDirection)
+            {
+                _picker?.SetStatus("发送失败：" + friendly);
+                ShowTrayTip("发送失败：" + friendly);
+            }
+            else
+            {
+                _picker?.SetStatus("接收失败：" + friendly);
+                ShowTrayTip("接收失败：" + friendly);
+            }
+        }
+        finally
+        {
+            try { tcp?.Dispose(); } catch { }
         }
     }
 
@@ -667,127 +660,6 @@ public sealed class MainApplicationContext : ApplicationContext
         return tcs.Task;
     }
 
-    private async Task HandleIncomingFromPhoneAsync(BleLink link, JsonElement root)
-    {
-        string sid = Protocol.GetString(root, "sid");
-        if (string.IsNullOrEmpty(sid)) sid = Guid.NewGuid().ToString("N")[..8];
-        if (!TryBeginSession(sid))
-        {
-            await TrySend(link, new { t = "decision", ok = false, sid });
-            return;
-        }
-        var cts = _sessionCts!;
-        var token = cts.Token;
-        _sessionLink = link;
-        _phaseTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        _phaseTimeoutCts.CancelAfter(TimeSpan.FromSeconds(90));
-
-        var files = Protocol.GetFiles(root);
-        var wifi = Protocol.GetWifi(root);
-        AppLog.Info($"手机 start 解析: files={files.Count} wifi={(wifi == null ? "null" : wifi.Ssid + "/" + wifi.Ip + ":" + wifi.Port)}");
-        if (wifi == null || files.Count == 0)
-        {
-            AppLog.Info("手机 start 缺少文件或 Wi-Fi 参数，拒绝本次发送");
-            await TrySend(link, new { t = "decision", ok = false, sid });
-            EndSessionIfCurrent(cts);
-            return;
-        }
-        long expected = files.Sum(f => f.Size);
-        string senderName = Protocol.GetString(root, "name");
-        if (string.IsNullOrWhiteSpace(senderName)) senderName = string.IsNullOrWhiteSpace(link.PeerName) ? "手机" : link.PeerName;
-
-        var popup = await CreateIncomingPopupAsync(senderName, files.Count, expected);
-        _incoming = popup;
-        popup.FormClosed += (_, _) => { if (ReferenceEquals(_incoming, popup)) _incoming = null; };
-        using var reg = token.Register(() =>
-        {
-            try { if (!popup.IsDisposed && popup.IsHandleCreated) popup.BeginInvoke(new Action(() => popup.Close())); } catch { }
-        });
-        string? decision = await popup.Decision;
-
-        if (decision == null)
-        {
-            await TrySend(link, new { t = "decision", ok = false, sid });
-            if (!token.IsCancellationRequested) ShowTrayTip($"已拒绝「{senderName}」的 {files.Count} 个文件");
-            EndSessionIfCurrent(cts);
-            return;
-        }
-        if (token.IsCancellationRequested || !ReferenceEquals(_sessionCts, cts)) return;
-
-        string saveDir = decision.Length == 0
-            ? SenderConfig.DefaultSaveDirectory
-            : decision;
-
-        try
-        {
-            popup.ShowReceiving();
-            IPAddress localIp, remoteIp;
-            using var wlanCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            wlanCts.CancelAfter(TimeSpan.FromSeconds(40));
-            popup.SetDetail("正在等待手机通过原生 Wi-Fi Direct 接入…");
-            var nativeLink = await _nativeWfd.WaitForPhoneAsync(wlanCts.Token);
-            TrackNativeLink(nativeLink);
-            localIp = nativeLink.LocalIp;
-            remoteIp = nativeLink.RemoteIp;
-            token.ThrowIfCancellationRequested();
-            _tcpStarted = true;
-            try { _phaseTimeoutCts?.Cancel(); } catch { }
-
-            // 进度不再通过 BLE 发送，避免高频消息挤占 BLE 控制链路
-            var progress = new Progress<double>(p => popup.UpdateProgress(p));
-            TransferResult result;
-            if (wifi.Port > 0)
-            {
-                // 新版手机端已在 wifi.Port 开放 TCP 服务：电脑主动连接，避开 Windows 入站防火墙限制
-                await link.SendJsonAsync(new { t = "decision", ok = true, tcp_client = true, sid });
-                popup.SetDetail($"正在连接手机传输通道（{wifi.Ip}:{wifi.Port}）…");
-                using var linkedTransferCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                _transferCts = linkedTransferCts;
-                result = await TransferManager.ConnectAndReceiveAsync(localIp, remoteIp, wifi.Port, saveDir, expected, progress, linkedTransferCts.Token, sid);
-            }
-            else
-            {
-                // 兼容旧版手机端：电脑监听 7788 并通过 wifi_ready 告知手机本机 P2P IP
-                await link.SendJsonAsync(new { t = "decision", ok = true, sid });
-                var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                using var linkedTransferCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                _transferCts = linkedTransferCts;
-                var receiveTask = TransferManager.ReceiveFilesAsync(localIp, saveDir, expected, progress,
-                    linkedTransferCts.Token, () => listening.TrySetResult(), Protocol.TcpPort, sid);
-                await listening.Task;
-                await link.SendJsonAsync(new { t = "wifi_ready", ip = localIp.ToString() });
-                result = await receiveTask;
-            }
-
-            await TrySend(link, new { t = "result", ok = true, msg = result.Message, sid });
-            ShowTrayTip(result.Message);
-            if (!popup.IsDisposed) popup.ShowFinished(result.Message, saveDir);
-            else ShowTrayTip(result.Message + "，保存于 " + saveDir);
-            await Task.Delay(1200); // 让最后的 ok 帧先送达手机
-        }
-        catch (Exception ex)
-        {
-            AppLog.Info("HandleIncomingFromPhoneAsync 异常结束: " + ex);
-            string friendly = ex is OperationCanceledException ? "接收已取消" : TransferManager.DescribeNetException(ex);
-            string reason = !string.IsNullOrEmpty(_peerFailReason) ? _peerFailReason! : friendly;
-            if (!token.IsCancellationRequested && ReferenceEquals(_sessionCts, cts))
-                await TrySend(link, new { t = "result", ok = false, msg = friendly, sid });
-            if (!popup.IsDisposed) popup.ShowError("接收失败：" + reason);
-            else ShowTrayTip("接收失败：" + reason);
-        }
-        finally { EndSessionIfCurrent(cts); }
-    }
-
-    private void SendBleProgress(BleLink link, string sid, string dir, double p)
-    {
-        var now = DateTime.UtcNow;
-        if (p < 1 && p - _lastBleProgressSent < 0.03 && now - _lastBleProgressSentAt < TimeSpan.FromMilliseconds(600)) return;
-        if (p < 1 && now - _lastBleProgressSentAt < TimeSpan.FromMilliseconds(220)) return;
-        _lastBleProgressSent = p;
-        _lastBleProgressSentAt = now;
-        _ = TrySend(link, new { t = "progress", id = Protocol.LocalDeviceId, name = Protocol.LocalName, sid, dir, ok = true, p });
-    }
-
     private static async Task TrySend(BleLink link, object obj)
     {
         try { await link.SendJsonAsync(obj); }
@@ -806,7 +678,7 @@ public sealed class MainApplicationContext : ApplicationContext
             if (_busy) return false;
             _busy = true;
             _tcpStarted = false;
-            _wifiPhaseStarted = 0;
+            _p2pInvited = false;
             _peerFailReason = null;
             _sessionId = string.IsNullOrEmpty(sid) ? Guid.NewGuid().ToString("N")[..8] : sid;
             _sessionCts = new CancellationTokenSource();
@@ -857,14 +729,9 @@ public sealed class MainApplicationContext : ApplicationContext
             _sessionCts = null;
             _pendingSendFiles = null;
             _sessionLink = null;
-            _completionWaiter = null;
-            _remoteProgress = -1;
-            _remoteProgressAt = DateTime.MinValue;
-            _lastBleProgressSent = -1;
-            _lastBleProgressSentAt = DateTime.MinValue;
             _busy = false;
             _tcpStarted = false;
-            _wifiPhaseStarted = 0;
+            _p2pInvited = false;
         }
         // 任务结束后清空预选文件与进度环，恢复设备选择器初始状态
         _pickerFiles = Array.Empty<string>();
@@ -882,7 +749,7 @@ public sealed class MainApplicationContext : ApplicationContext
     {
         _shutdown.Cancel();
         _peerRefreshTimer.Stop();
-        try { _ipc.Stop(); } catch { }
+        try { _ipc?.Stop(); } catch { }
         _ble.Stop();
         _nativeWfd.Stop();
         try { _activeNativeLink?.Dispose(); } catch { }
@@ -897,7 +764,7 @@ public sealed class MainApplicationContext : ApplicationContext
         if (disposing)
         {
             _peerRefreshTimer.Dispose();
-            try { _shutdown.Cancel(); _ipc.Stop(); } catch { }
+            try { _shutdown.Cancel(); _ipc?.Stop(); } catch { }
             _ble.Stop();
             _nativeWfd.Stop();
             _tray.Dispose();

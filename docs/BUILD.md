@@ -69,8 +69,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ### 4. 自检命令
 
 ```powershell
-# 离线协议自检（11 项：密钥派生、DFile 帧、错误 sid 拒绝、回环 AES-GCM、
-# v1 回退、13 文件批量逐字节一致、默认接收目录等）
+# 离线协议自检（12 项：密钥派生、DFile 帧、错误 sid 拒绝、回环 AES-GCM、
+# v1 回退、13 文件批量逐字节一致、默认接收目录、非法/保留文件名净化）
 ./SenderExe.exe --selftest
 
 # TCP v1 明文回环自检（监听与主动连接两种模式）
@@ -91,8 +91,8 @@ adb shell run-as com.sender.app cat /data/data/com.sender.app/files/sender-andro
 | 位置 | 当前值 | 说明 |
 | --- | --- | --- |
 | `SenderApp/app/build.gradle.kts` | `versionCode = 12`, `versionName = "2.0.10"` | Android 版本 |
-| `SenderExe/installer.iss` | `#define MyAppVersion "2.0.9"` | Windows 安装包版本（Windows 端代码与 2.0.9 一致） |
-| `CHANGELOG.md` | 最新 v2.0.10 | 变更记录 |
+| `SenderExe/installer.iss` | `#define MyAppVersion "2.0.11"` | Windows 安装包版本（Windows 端代码 2.0.11） |
+| `CHANGELOG.md` | 最新 v2.0.11 | 变更记录 |
 
 ### 6. 推送到 GitHub 与发布
 
@@ -104,8 +104,8 @@ git push -u origin main
 二进制产物建议放在 GitHub Releases，不要提交到仓库：
 
 1. 在 GitHub 仓库页面点击 **Releases → Draft a new release**
-2. 打标签 `v2.0.10`，填写 `CHANGELOG.md` 中对应内容
-3. 上传 `SenderExe.exe`（或 `sender-setup-2.0.9.exe`）与 `SenderApp.apk`
+2. 打标签 `v2.0.11`，填写 `CHANGELOG.md` 中对应内容
+3. 上传 `SenderExe.exe`（或 `sender-setup-2.0.11.exe`）与 `SenderApp.apk`
 4. 发布
 
 > 注意：本仓库刻意不包含任何测试照片、截图、运行日志或个人文件；`.gitignore` 已排除构建产物与日志。
@@ -173,8 +173,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ### 4. Self‑test commands
 
 ```powershell
-# Offline protocol self‑test (11 checks: key derivation, DFile frames, bad sid rejection,
-# loopback AES‑GCM, v1 fallback, 13‑file batch byte equality, default folder, etc.)
+# Offline protocol self‑test (12 checks: key derivation, DFile frames, bad sid rejection,
+# loopback AES‑GCM, v1 fallback, 13‑file batch byte equality, default folder, reserved names)
 ./SenderExe.exe --selftest
 
 # TCP v1 plaintext loopback self‑test (listen & connect modes)
@@ -195,8 +195,8 @@ adb shell run-as com.sender.app cat /data/data/com.sender.app/files/sender-andro
 | Location | Current value | Notes |
 | --- | --- | --- |
 | `SenderApp/app/build.gradle.kts` | `versionCode = 12`, `versionName = "2.0.10"` | Android version |
-| `SenderExe/installer.iss` | `#define MyAppVersion "2.0.9"` | Windows installer version (Windows code matches 2.0.9) |
-| `CHANGELOG.md` | latest v2.0.10 | Release notes |
+| `SenderExe/installer.iss` | `#define MyAppVersion "2.0.11"` | Windows installer version (Windows code 2.0.11) |
+| `CHANGELOG.md` | latest v2.0.11 | Release notes |
 
 ### 6. Push to GitHub & release
 
@@ -208,8 +208,8 @@ git push -u origin main
 Keep binaries in GitHub Releases rather than in the repository:
 
 1. On the repository page, choose **Releases → Draft a new release**
-2. Tag `v2.0.10` and paste the matching `CHANGELOG.md` section
-3. Attach `SenderExe.exe` (or `sender-setup-2.0.9.exe`) and `SenderApp.apk`
+2. Tag `v2.0.11` and paste the matching `CHANGELOG.md` section
+3. Attach `SenderExe.exe` (or `sender-setup-2.0.11.exe`) and `SenderApp.apk`
 4. Publish
 
 > This repository intentionally contains no test photos, screenshots, runtime logs, or personal files; `.gitignore` excludes build outputs and logs.

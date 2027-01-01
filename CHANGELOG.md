@@ -7,6 +7,21 @@
 
 ## 中文版
 
+### v2.0.11（Windows 稳定性 / 安全 / 性能修复）
+
+- **会话复位**：`HandleNativePhoneAsync` 异常分支统一报错、通知对端并 `EndSession`，修复异常后永久卡在「当前已有传输任务进行中」的问题
+- **完成提示**：电脑端接收成功后先解除「会话取消自动关窗」绑定再 `ShowFinished`，恢复「接收完成 / 保存位置」弹窗
+- **P2P 握手**：新增 `_p2pInvited`，电脑→手机方向发出 `wfd_invite` 后 BLE 断开不再误取消会话；TCP 的 ready/decision/result/start 读取全部增加超时
+- **WFD 自愈**：原生 Wi‑Fi Direct GO 广告增加看门狗，`Aborted/Stopped` 后自动重建
+- **启动兜底**：IPC 端口全被占用时降级继续运行；注册表操作全部 try/catch；`Program` 捕获启动异常并提示
+- **开机自启**：首次运行默认开启，之后完全以托盘菜单开关为准；安装器写入确认标记，不覆盖安装时的选择
+- **清理旧路径**：移除 BLE `progress` 旧进度分支、`SendBleProgress` 死代码，以及旧版经 BLE 的 `start/decision/wifi` 兼容路径（约 300 行）
+- **会话安全**：会话内消息必须属于当前活动会话且 `sid` 非空，拒绝空 `sid` 的取消/结果消息
+- **DFile v2 性能**：发送端复用 `FrameWriter`，接收端复用 `FrameReader`（会话级 `AesGcm` 与缓冲区，消除逐帧分配）；接收流加 64 KB `BufferedStream`
+- **文件处理**：发送端按打开后的实际文件长度声明；文件名净化处理 Windows 保留名（CON/NUL/COM1…）与结尾空格/点
+- **其他**：`BleFramer` 增加残留分片超时与数量上限；`BleManager._stopping` 改为 `volatile`；接收弹窗显示发送方名称；两个窗体启用 DPI 缩放；默认接收目录改为 `%USERPROFILE%\Downloads\Sender`
+- 离线自检新增「非法/保留文件名净化」，共 **12 项**通过；`--selftest-tcp` 两种模式通过
+
 ### v2.0.10（Android 进度修复）
 
 - 修复手机→电脑方向手机端进度条滞后、电脑接收完成后手机进度条停在低位的问题：
@@ -72,6 +87,21 @@
 ---
 
 ## English Version
+
+### v2.0.11 (Windows stability / security / performance fixes)
+
+- **Session reset**: `HandleNativePhoneAsync` error path now reports the failure, notifies the peer, and calls `EndSession` — no more permanent "transfer in progress" lock‑up after an exception
+- **Completion dialog**: detach the cancel‑closes‑popup registration before `ShowFinished`, restoring the "received / save location" dialog
+- **P2P handshake**: new `_p2pInvited` flag so BLE drop after `wfd_invite` no longer cancels PC→Phone sessions; timeouts added to ready/decision/result/start reads on TCP
+- **WFD self‑healing**: watchdog re‑creates the native Wi‑Fi Direct GO advertisement after `Aborted/Stopped`
+- **Startup fallback**: degrade gracefully when all IPC ports are busy; registry calls wrapped in try/catch; `Program` catches startup exceptions
+- **Auto‑start**: enabled by default on first run only, afterwards follows the tray menu toggle; installer writes a marker so install choices are respected
+- **Legacy cleanup**: removed the old BLE `progress` branch, dead `SendBleProgress`, and legacy BLE `start/decision/wifi` handlers (~300 lines)
+- **Session security**: in‑session messages require an active session and non‑empty matching `sid`, rejecting empty‑`sid` cancel/result injections
+- **DFile v2 performance**: reusable `FrameWriter`/`FrameReader` (session‑scoped `AesGcm` and buffers, no per‑frame allocations); 64 KB `BufferedStream` for receiving
+- **File handling**: sender declares the file length after opening; filename sanitization handles Windows reserved names (CON/NUL/COM1…) and trailing spaces/dots
+- **Misc**: `BleFramer` stale/limit eviction; `BleManager._stopping` is `volatile`; receive popup shows sender name; DPI scaling on both forms; default save dir is `%USERPROFILE%\Downloads\Sender`
+- Offline self‑test adds reserved‑filename sanitization; **12 checks** pass, plus `--selftest-tcp` in both modes
 
 ### v2.0.10 (Android progress fix)
 

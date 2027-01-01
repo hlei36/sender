@@ -9,6 +9,7 @@ public sealed class IncomingPopupForm : Form
     private readonly Panel _progressPanel;
     private readonly ProgressBar _bar;
     private readonly Label _progressText;
+    private readonly string _senderName;
     private readonly int _fileCount;
     private readonly long _totalBytes;
     private readonly TaskCompletionSource<string?> _decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -17,6 +18,7 @@ public sealed class IncomingPopupForm : Form
 
     public IncomingPopupForm(string senderName, int fileCount, long totalBytes)
     {
+        _senderName = string.IsNullOrWhiteSpace(senderName) ? "手机" : senderName;
         _fileCount = fileCount;
         _totalBytes = totalBytes;
         FormBorderStyle = FormBorderStyle.None;
@@ -24,6 +26,8 @@ public sealed class IncomingPopupForm : Form
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
         BackColor = Color.White;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
         Size = new Size(400, 226);
         Font = new Font("Microsoft YaHei UI", 9F);
 
@@ -146,7 +150,7 @@ public sealed class IncomingPopupForm : Form
         RunOnUi(() =>
         {
             _title.Text = "正在接收文件";
-            _detail.Text = $"来自手机 · {_fileCount} 个文件（{FormatBytes(_totalBytes)}）";
+            _detail.Text = $"来自「{_senderName}」 · {_fileCount} 个文件（{FormatBytes(_totalBytes)}）";
             _actions.Visible = false;
             _progressPanel.Visible = true;
             _progressPanel.BringToFront();

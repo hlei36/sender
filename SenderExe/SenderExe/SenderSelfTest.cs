@@ -122,6 +122,14 @@ internal static class SenderSelfTest
 
             Directory.CreateDirectory(SenderConfig.DefaultSaveDirectory);
             Check(Directory.Exists(SenderConfig.DefaultSaveDirectory), $"默认接收目录 {SenderConfig.DefaultSaveDirectory} 可用");
+
+            // 文件名净化：Windows 保留设备名、结尾空格/点、路径穿越
+            Check(TransferManager.SanitizeFileName("CON.txt") == "_CON.txt"
+                  && TransferManager.SanitizeFileName("nul") == "_nul"
+                  && TransferManager.SanitizeFileName("a. ") == "a"
+                  && TransferManager.SanitizeFileName("..\\evil.txt") == "evil.txt"
+                  && TransferManager.SanitizeFileName("...") == "file",
+                "非法/保留文件名净化");
         }
         finally
         {

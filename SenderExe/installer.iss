@@ -1,6 +1,6 @@
 ﻿#define MyAppName "sender"
 #define MyAppFullName "sender 文件传输"
-#define MyAppVersion "2.0.9"
+#define MyAppVersion "2.0.11"
 #define MyAppPublisher "sender"
 #define MyAppExeName "SenderExe.exe"
 #define MyPublishDir "publish"
@@ -72,6 +72,19 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   KillRunningSender;
   Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  MarkerDir: String;
+begin
+  // 安装器已处理开机自启任务：写入标记，避免应用首次启动时再强制开启自启覆盖用户选择
+  if CurStep = ssPostInstall then
+  begin
+    MarkerDir := ExpandConstant('{localappdata}\Sender');
+    if not DirExists(MarkerDir) then ForceDirectories(MarkerDir);
+    SaveStringToFile(MarkerDir + '\autostart_initialized', '1', False);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

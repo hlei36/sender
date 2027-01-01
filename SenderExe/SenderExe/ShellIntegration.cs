@@ -10,36 +10,54 @@ public static class ShellIntegration
 
     public static void RegisterShellMenu(string exePath)
     {
-        foreach (string scope in new[] { @"Software\Classes\*\shell\Sender", @"Software\Classes\Folder\shell\Sender" })
+        try
         {
-            using var verb = Registry.CurrentUser.CreateSubKey(scope);
-            verb.SetValue("", "sender");
-            verb.SetValue("Icon", $"\"{exePath}\",0");
-            // Player = 一次启动进程并接收全部选中文件的路径参数（最多 100 个）
-            verb.SetValue("MultiSelectModel", "Player");
-            using var cmd = verb.CreateSubKey("command");
-            cmd.SetValue("", $"\"{exePath}\" --share \"%1\"");
+            foreach (string scope in new[] { @"Software\Classes\*\shell\Sender", @"Software\Classes\Folder\shell\Sender" })
+            {
+                using var verb = Registry.CurrentUser.CreateSubKey(scope);
+                if (verb == null) continue;
+                verb.SetValue("", "sender");
+                verb.SetValue("Icon", $"\"{exePath}\",0");
+                // Player = 一次启动进程并接收全部选中文件的路径参数（最多 100 个）
+                verb.SetValue("MultiSelectModel", "Player");
+                using var cmd = verb.CreateSubKey("command");
+                cmd?.SetValue("", $"\"{exePath}\" --share \"%1\"");
+            }
         }
+        catch (Exception ex) { AppLog.Info("注册右键菜单失败: " + ex.Message); }
     }
 
     public static void UnregisterShellMenu()
     {
-        foreach (string scope in new[] { @"Software\Classes\*\shell\Sender", @"Software\Classes\Folder\shell\Sender" })
+        try
         {
-            try { Registry.CurrentUser.DeleteSubKeyTree(scope, false); } catch { }
+            foreach (string scope in new[] { @"Software\Classes\*\shell\Sender", @"Software\Classes\Folder\shell\Sender" })
+            {
+                try { Registry.CurrentUser.DeleteSubKeyTree(scope, false); } catch { }
+            }
         }
+        catch { }
     }
 
     public static void SetAutoStart(bool enable, string exePath)
     {
-        using var run = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (enable) run.SetValue(AppName, $"\"{exePath}\"");
-        else run.DeleteValue(AppName, false);
+        try
+        {
+            using var run = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (run == null) return;
+            if (enable) run.SetValue(AppName, $"\"{exePath}\"");
+            else run.DeleteValue(AppName, false);
+        }
+        catch (Exception ex) { AppLog.Info("设置开机自启失败: " + ex.Message); }
     }
 
     public static bool IsAutoStartEnabled()
     {
-        using var run = Registry.CurrentUser.OpenSubKey(RunKey);
-        return run?.GetValue(AppName) != null;
+        try
+        {
+            using var run = Registry.CurrentUser.OpenSubKey(RunKey);
+            return run?.GetValue(AppName) != null;
+        }
+        catch { return false; }
     }
 }

@@ -112,8 +112,18 @@ internal static class Protocol
     /// <summary>按 msgId 重组 BLE 分片；收齐一条完整消息时回调。</summary>
     public sealed class BleFramer
     {
-        private sealed class Entry(byte[] buf, bool[] covered) { public byte[] Buf = buf; public bool[] Covered = covered; public int CoveredCount; }
+        private sealed class Entry(byte[] buf, bool[] covered, long createdAt)
+        {
+            public byte[] Buf = buf;
+            public bool[] Covered = covered;
+            public int CoveredCount;
+            public long CreatedAt = createdAt;
+        }
+
+        private const int MaxPending = 16;
+        private const long StaleMs = 5000;
         private readonly Dictionary<ushort, Entry> _pending = new();
+        private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
         public event Action<byte[]>? MessageComplete;
 
         public void Feed(ReadOnlySpan<byte> packet)
@@ -125,9 +135,21 @@ internal static class Protocol
             var data = packet.Slice(6);
             if (total == 0 || total > 16384 || offset + data.Length > total) return;
 
+            long now = _clock.ElapsedMilliseconds;
+            // 丢弃长时间未收齐或超出数量上限的残留分片，避免丢失尾包后缓冲无限增长
+            if (_pending.Count > 0)
+            {
+                foreach (var key in _pending.Where(kv => now - kv.Value.CreatedAt > StaleMs).Select(kv => kv.Key).ToList())
+                    _pending.Remove(key);
+            }
             if (!_pending.TryGetValue(id, out var entry) || entry.Buf.Length != total)
             {
-                entry = new Entry(new byte[total], new bool[total]);
+                if (entry == null && _pending.Count >= MaxPending)
+                {
+                    var oldest = _pending.OrderBy(kv => kv.Value.CreatedAt).First().Key;
+                    _pending.Remove(oldest);
+                }
+                entry = new Entry(new byte[total], new bool[total], now);
                 _pending[id] = entry;
             }
             data.CopyTo(entry.Buf.AsSpan(offset));
