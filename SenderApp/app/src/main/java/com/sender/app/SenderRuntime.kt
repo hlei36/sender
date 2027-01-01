@@ -430,13 +430,20 @@ object SenderRuntime {
 
     /** 电脑 -> 手机：以原生 Wi-Fi Direct P2P Client 接入电脑，随后走 TCP 控制通道。 */
     private fun acceptC2pViaP2p(sid: String) {
+        var listening: java.net.ServerSocket? = null
+        var conn: java.net.Socket? = null
+        var handedOff = false
         try {
             ui { hideIncoming(); onStatus("正在通过原生 Wi-Fi Direct 接入电脑…") }
-            val w = wifi?.connectToPc("") ?: throw IllegalStateException("Wi-Fi Direct 不可用")
+            // 电脑发来 wfd_invite 时可能已因系统持久组自动重连而处于 P2P 组中，短暂等待/复用现成组
+            val w = wifi?.connectToPc("", waitExistingMs = 1500) ?: throw IllegalStateException("Wi-Fi Direct 不可用")
             activeWifi = w
             val server = TransferManager.openServer(w.ip)
+            listening = server
             pendingServer = server
             val client = server.accept()
+            listening = null
+            conn = client
             pendingServer = null
             val input = client.getInputStream()
             val out = client.getOutputStream()
@@ -469,11 +476,17 @@ object SenderRuntime {
                         resetTaskState()
                     })
             }
+            handedOff = true
         } catch (e: Exception) {
             DbgLog.log("acceptC2pViaP2p error: ${e.stackTraceToString()}")
             localErrorReported = true
             phase = "idle"
             busy = false
+            // 失败路径彻底释放本地监听与已接入连接，避免 7788 端口/套接字残留
+            if (!handedOff) {
+                try { conn?.close() } catch (_: Exception) { }
+                try { listening?.close() } catch (_: Exception) { }
+            }
             closePendingServer()
             scheduleWifiCleanup()
             ui { onFinished("接收失败：${friendlyError(e)}", false); hideIncoming() }

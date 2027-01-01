@@ -33,7 +33,12 @@ public sealed class MainApplicationContext : ApplicationContext
     private bool _p2pInvited;
     private string _sessionId = "";
     private string? _peerFailReason;
-    private CancellationTokenSource? _phaseTimeoutCts;
+    /// <summary>阶段超时用独立 Timer 实现：用 CTS.Cancel() 来「解除」会把注册回调也触发，误结束正在进行的会话。</summary>
+    private System.Threading.Timer? _phaseTimer;
+    /// <summary>发送会话的握手截止时刻（Environment.TickCount64），重连等待的兜底超时不得超过它。</summary>
+    private long _sessionDeadlineTick;
+    /// <summary>每次「电脑→手机」方向进入 HandleNativePhoneAsync 时自增；旧握手任务发现代数过期后安静退出，不干扰新连接。</summary>
+    private int _wfdHandlerEpoch;
     private readonly System.Windows.Forms.Timer _peerRefreshTimer = new() { Interval = 2000 };
 
     public MainApplicationContext(string[] args)
@@ -375,16 +380,17 @@ public sealed class MainApplicationContext : ApplicationContext
         var cts = _sessionCts!;
         string sid = _sessionId;
         var token = cts.Token;
-        _phaseTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        _phaseTimeoutCts.CancelAfter(TimeSpan.FromSeconds(120));
-        _phaseTimeoutCts.Token.Register(() =>
+        // 阶段超时用独立 Timer：解除超时只需 Dispose，不会触发「超时回调」误杀会话
+        _sessionDeadlineTick = Environment.TickCount64 + 120_000;
+        try { _phaseTimer?.Dispose(); } catch { }
+        _phaseTimer = new System.Threading.Timer(_ =>
         {
             if (!token.IsCancellationRequested && ReferenceEquals(_sessionCts, cts) && !_tcpStarted)
             {
                 EndSessionIfCurrent(cts);
                 _picker?.SetStatus("等待手机响应或 Wi-Fi 连接超时，已恢复");
             }
-        });
+        }, null, TimeSpan.FromSeconds(120), Timeout.InfiniteTimeSpan);
 
         try
         {
@@ -433,11 +439,18 @@ public sealed class MainApplicationContext : ApplicationContext
         CancellationTokenSource? ownedCts = null;
         IncomingPopupForm? popup = null;
         bool sendDirection = false;
+        bool tcpConnected = false;
+        int epoch = 0;
         try
         {
             // 电脑 -> 手机：只有发送会话仍然存活时才复用该 P2P 连接
             sendDirection = _pendingSendFiles != null && _sessionCts != null;
-            if (sendDirection) ownedCts = _sessionCts;
+            if (sendDirection)
+            {
+                ownedCts = _sessionCts;
+                // Windows 可能对同一次接入多次回调；旧握手任务发现代数过期后不得干扰新任务
+                epoch = Interlocked.Increment(ref _wfdHandlerEpoch);
+            }
             AppLog.Info($"Native WFD TCP 通道启动: local={link.LocalIp} phone={link.RemoteIp} pendingSendFiles={_pendingSendFiles?.Count ?? -1} busy={_busy}");
 
             // 手机正在建立 TCP 监听，稍等后重试连接
@@ -476,13 +489,16 @@ public sealed class MainApplicationContext : ApplicationContext
                 string[] filesSnapshot = _pendingSendFiles!.ToArray();
                 string identity = _activeSendPeerIdentity;
                 string sendSid = _sessionId;
-                // P2P TCP 已建立，取消「等待手机响应」阶段超时；确认等待由手机 75 秒超时兜底
-                try { _phaseTimeoutCts?.Cancel(); } catch { }
+                // TCP 已建立：此后的失败（ready/decision 超时或断开）按真实错误上报，不再重连等待；
+                // 阶段 Timer 保持运行直到手机确认接收（_tcpStarted=true），作为整段握手的最终兜底。
+                tcpConnected = true;
                 string? readyLine;
                 using (var readyCts = CancellationTokenSource.CreateLinkedTokenSource(sendToken))
                 {
                     readyCts.CancelAfter(TimeSpan.FromSeconds(15));
-                    readyLine = await Protocol.ReadLineAsync(stream, readyCts.Token);
+                    try { readyLine = await Protocol.ReadLineAsync(stream, readyCts.Token); }
+                    catch (OperationCanceledException) when (!sendToken.IsCancellationRequested)
+                    { throw new IOException("手机未发送就绪信号"); }
                 }
                 if (readyLine == null) throw new IOException("手机未发送就绪信号");
                 await Protocol.WriteJsonAsync(stream, new
@@ -497,7 +513,9 @@ public sealed class MainApplicationContext : ApplicationContext
                 {
                     // 手机侧确认弹窗最长 75 秒自动拒绝，这里给 90 秒余量，避免无限等待
                     decisionCts.CancelAfter(TimeSpan.FromSeconds(90));
-                    decisionLine = await Protocol.ReadLineAsync(stream, decisionCts.Token);
+                    try { decisionLine = await Protocol.ReadLineAsync(stream, decisionCts.Token); }
+                    catch (OperationCanceledException) when (!sendToken.IsCancellationRequested)
+                    { throw new IOException("等待手机接收确认超时"); }
                 }
                 if (decisionLine == null) throw new IOException("等待手机接收确认时连接断开");
                 using var decisionDoc = JsonDocument.Parse(decisionLine);
@@ -509,6 +527,8 @@ public sealed class MainApplicationContext : ApplicationContext
                     return;
                 }
                 _tcpStarted = true;
+                try { _phaseTimer?.Dispose(); } catch { }
+                _phaseTimer = null;
                 _picker?.UpdateSendRing(identity, 0, $"开始发送 {filesSnapshot.Length} 个文件…");
                 var sendProgress = new Progress<double>(p =>
                     _picker?.UpdateSendRing(identity, Math.Min(0.999, p), $"正在发送… {p * 100:0}%"));
@@ -596,7 +616,8 @@ public sealed class MainApplicationContext : ApplicationContext
             await Protocol.WriteJsonAsync(stream, new { t = "ready", dir = "p2c", sid }, token);
             popup.ShowReceiving();
             _tcpStarted = true;
-            try { _phaseTimeoutCts?.Cancel(); } catch { }
+            try { _phaseTimer?.Dispose(); } catch { }
+            _phaseTimer = null;
             var progress = new Progress<double>(p => popup.UpdateProgress(p));
             var result = await TransferManager.ReceiveStreamAsync(stream, saveDir, expected, progress, token, sid);
             await Protocol.WriteJsonAsync(stream, new { t = "result", ok = result.Ok, sid, msg = result.Message }, token);
@@ -609,10 +630,28 @@ public sealed class MainApplicationContext : ApplicationContext
         catch (Exception ex)
         {
             AppLog.Info("Native WFD TCP 通道异常: " + ex);
-            string friendly = ex is OperationCanceledException ? "传输已取消" : TransferManager.DescribeNetException(ex);
+            // 旧握手任务：已被更新的接入取代，只记日志，不得结束当前会话
+            if (sendDirection && !_tcpStarted && epoch != Volatile.Read(ref _wfdHandlerEpoch))
+            {
+                AppLog.Info($"发送握手任务 #{epoch} 已被更新的连接 #{Volatile.Read(ref _wfdHandlerEpoch)} 取代，安静退出");
+                return;
+            }
             // 只有本次确实持有会话时才负责报错与复位；残留 P2P 重连等无会话错误只记日志，避免污染托盘状态
             bool ownsSession = ownedCts != null && ReferenceEquals(_sessionCts, ownedCts);
             if (!ownsSession) return;
+            // 电脑->手机：尚未建立 P2P TCP 前链路可能闪断，保持会话等待手机重新接入，由阶段 Timer 兜底
+            if (sendDirection && !_tcpStarted && !tcpConnected)
+            {
+                long remaining = _sessionDeadlineTick - Environment.TickCount64;
+                if (remaining > 500)
+                {
+                    try { _phaseTimer?.Change((int)Math.Min(35000, remaining), Timeout.Infinite); } catch { }
+                    _picker?.SetStatus("Wi-Fi Direct 连接中断，等待手机重新接入…");
+                    AppLog.Info($"发送握手阶段链路中断，保留会话等待重连（{Math.Min(35, remaining / 1000)} 秒兜底）");
+                    return;
+                }
+            }
+            string friendly = ex is OperationCanceledException ? "传输已取消" : TransferManager.DescribeNetException(ex);
             if (!string.IsNullOrEmpty(_peerFailReason)) friendly = _peerFailReason!;
             if (!string.IsNullOrEmpty(friendly) && tcp != null)
             {
@@ -721,8 +760,9 @@ public sealed class MainApplicationContext : ApplicationContext
     private void EndSession()
     {
         ReleaseNativeLink();
-        try { _phaseTimeoutCts?.Cancel(); _phaseTimeoutCts?.Dispose(); } catch { }
-        _phaseTimeoutCts = null;
+        try { _phaseTimer?.Dispose(); } catch { }
+        _phaseTimer = null;
+        Interlocked.Increment(ref _wfdHandlerEpoch);
         try { _sessionCts?.Cancel(); } catch { }
         lock (_sessionLock)
         {
@@ -764,6 +804,8 @@ public sealed class MainApplicationContext : ApplicationContext
         if (disposing)
         {
             _peerRefreshTimer.Dispose();
+            try { _phaseTimer?.Dispose(); } catch { }
+            _phaseTimer = null;
             try { _shutdown.Cancel(); _ipc?.Stop(); } catch { }
             _ble.Stop();
             _nativeWfd.Stop();

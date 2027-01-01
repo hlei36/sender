@@ -480,7 +480,11 @@ public sealed class BleManager
             var link = GetOrCreateInboundLink(sessionKey, args.Session, peerAddress);
             link.Feed(bytes);
         }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine("WriteRequested: " + ex); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine("WriteRequested: " + ex);
+            AppLog.Info("BLE CTRL 写入异常: " + ex.GetType().Name + ": " + ex.Message);
+        }
     }
 
     private readonly Dictionary<string, GattSession> _inboundSessions = new();

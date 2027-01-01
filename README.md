@@ -49,7 +49,7 @@ Wi‑Fi Direct 组建立后，**控制消息（`hello` / `start` / `decision` / 
 
 ### 快速开始
 
-1. **安装**：Windows 从 [Releases](../../releases) 下载 `sender-setup-2.0.11.exe` 或单文件 `SenderExe.exe`；Android 安装 `SenderApp.apk` 并授予附近设备权限。
+1. **安装**：Windows 从 [Releases](../../releases) 下载 `sender-setup-2.0.12.exe` 或单文件 `SenderExe.exe`；Android 安装 `SenderApp.apk` 并授予附近设备权限。
 2. **手机 → 电脑**：手机点击电脑图标选择文件（或从系统分享进入后直接点电脑图标）→ 图标显示「待接收 · 再点取消」→ 电脑弹接收确认框点击「接受」→ 双端进度同步到 100% 后自动复位。
 3. **电脑 → 手机**：电脑托盘「选择手机发送文件」（或右键文件 →「sender」）→ 点击手机瓦片 → 手机确认接收 → 文件保存到 `Download/Sender`。
 4. **取消**：传输中（含等待接收确认）再次点击手机上的电脑图标，即发送 `cancel`、关闭 TCP/Wi‑Fi Direct 并让双端回到初始状态。
@@ -148,7 +148,7 @@ See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the full protocol spec, [`docs/AR
 
 ### Quick Start
 
-1. **Install**: On Windows, download `sender-setup-2.0.11.exe` or the single‑file `SenderExe.exe` from [Releases](../../releases). On Android, install `SenderApp.apk` and grant Nearby Devices permissions.
+1. **Install**: On Windows, download `sender-setup-2.0.12.exe` or the single‑file `SenderExe.exe` from [Releases](../../releases). On Android, install `SenderApp.apk` and grant Nearby Devices permissions.
 2. **Phone → PC**: Tap the PC tile and pick files (or share into sender and tap the PC tile directly) → tile shows "Waiting for acceptance · tap to cancel" → accept on the PC → both progress bars reach 100% and reset.
 3. **PC → Phone**: Right‑click the tray → "Select phone to send files" (or right‑click a file → "sender") → tap the phone tile → confirm on the phone → files are saved to `Download/Sender`.
 4. **Cancel**: Tap the PC tile again while waiting or sending to send `cancel`, close TCP/Wi‑Fi Direct, and reset both sides.

@@ -7,6 +7,19 @@
 
 ## 中文版
 
+### v2.0.12（电脑→手机握手回归修复）
+
+- **修复 v2.0.11 回归**：`StartSendToPhoneAsync` 以 `CancellationTokenSource.Cancel()` 来「解除」120 秒阶段超时，但超时回调对任何取消都会执行 `EndSessionIfCurrent` → P2P TCP 建链成功瞬间就取消会话，电脑端 `ReadLineAsync(ready)` 立刻 `TaskCanceledException`，手机端报「未收到电脑文件列表」。现改为独立 `System.Threading.Timer`：解除超时只 `Dispose`，不再误触发回调
+- **握手任务代数 `_wfdHandlerEpoch`**：Windows 对同一次接入可能多次回调 `OnPhoneConnected`，旧任务失败时安静退出，不再结束新任务的会话
+- **握手早期断链保活**：电脑→手机方向在 P2P TCP 建立前的链路闪断保持会话，等待手机重新接入，35 秒兜底（总超时仍为 120 秒），到点恢复初始状态
+- **超时提示区分**：`ready`/`decision` 阶段超时转为 `IOException`，分别提示「手机未发送就绪信号」「等待手机接收确认超时」，不再误报「传输已取消」
+- **Android `acceptC2pViaP2p`**：失败路径关闭局部 `ServerSocket`/`Socket`，修复 7788 监听端口泄漏；复用现成 P2P 组的等待窗口由 8 秒收敛到 1.5 秒不再拖慢每次接入
+- **诊断日志**：电脑端 BLE `CTRL` 写入异常写入 `sender-pc.log`；`FromIdAsync` 失败日志附带 `HRESULT`，重试 3→5 次
+- **原生 WFD 协商模式**：`IsAutonomousGroupOwnerEnabled` 由 `true` 改为 `false`，改用标准 GO Negotiation。Autonomous GO 的 PD 响应不带 GO 工作频率（`Go oper freq = [0]`），且会拒绝无持久组设备的 GO Negotiation（`status 1`），导致新设备无法加入；标准协商可完成首次建组
+- **接收端缓冲**：Android `saveToDownloadsDFile` 写入 MediaStore 时增加 64 KB `BufferedOutputStream`，避免逐帧 1422 字节跨进程 Binder 写造成消费慢于发送、链路积压
+- **空闲看门狗**：Windows `IdleGuard` 由 25 秒放宽到 60 秒，给低速接收端留出缓冲消费与落盘时间，同时仍防止链路停滞永久挂起
+- **验证**：离线自检 12 项、`--selftest-tcp` 两种模式通过；真机双向回归全部通过——电脑→手机 3 文件（14,650,464 字节）MD5 逐字节一致、手机→电脑 13 文件与单文件通过，双端进度与状态自动复位
+
 ### v2.0.11（Windows 稳定性 / 安全 / 性能修复）
 
 - **会话复位**：`HandleNativePhoneAsync` 异常分支统一报错、通知对端并 `EndSession`，修复异常后永久卡在「当前已有传输任务进行中」的问题
@@ -87,6 +100,19 @@
 ---
 
 ## English Version
+
+### v2.0.12 (PC → Phone handshake regression fix)
+
+- **Fixes the v2.0.11 regression**: the 120 s phase timeout was "released" with `CancellationTokenSource.Cancel()`, but the timeout callback treated any cancellation as expiry and called `EndSessionIfCurrent` — so the session was cancelled the instant the P2P TCP link came up (`ReadLineAsync(ready)` threw `TaskCanceledException`, phone reported "no file list from PC"). Replaced with a standalone `System.Threading.Timer` that is simply disposed when released
+- **Handler epoch `_wfdHandlerEpoch`**: Windows may raise `OnPhoneConnected` multiple times for one connection; stale tasks now exit quietly instead of tearing down the newer session
+- **Keep session during early link drops**: PC → Phone keeps the session alive if the P2P link drops before TCP is up, waiting for the phone to reconnect (35 s backoff, 120 s total), then resets cleanly
+- **Clearer timeout errors**: `ready`/`decision` timeouts are converted to `IOException` ("phone did not send ready", "timed out waiting for phone confirmation") instead of the misleading "transfer cancelled"
+- **Android `acceptC2pViaP2p`**: failure paths now close the local `ServerSocket`/`Socket` (fixes port 7788 listener leak); existing-group wait reduced from 8 s to 1.5 s
+- **Diagnostics**: BLE `CTRL` write exceptions are logged to `sender-pc.log`; `FromIdAsync` failures log the `HRESULT` and retry 5 times
+- **Native WFD negotiation mode**: `IsAutonomousGroupOwnerEnabled` changed from `true` to `false` to use standard GO Negotiation. Autonomous GO omits the GO operating frequency in PD responses (`Go oper freq = [0]`) and rejects GO Negotiation from devices without a persistent group (`status 1`), blocking first-time joins; standard negotiation establishes the group reliably
+- **Receive-side buffering**: Android `saveToDownloadsDFile` now wraps the MediaStore output stream in a 64 KB `BufferedOutputStream`, avoiding thousands of 1422-byte cross-process Binder writes that made the receiver slower than the sender
+- **Idle guard**: Windows `IdleGuard` relaxed from 25 s to 60 s so slow receivers can drain buffered data and flush to disk, while still preventing permanent hangs
+- **Verification**: offline self-test (12 checks) and `--selftest-tcp` pass; two-way device regressions all pass — PC → Phone 3 files (14,650,464 bytes) with byte-identical MD5, Phone → PC 13-file and single-file transfers, and automatic state reset on both ends
 
 ### v2.0.11 (Windows stability / security / performance fixes)
 

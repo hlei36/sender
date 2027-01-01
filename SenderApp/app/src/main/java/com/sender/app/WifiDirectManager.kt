@@ -25,9 +25,14 @@ class WifiDirectManager(private val context: Context) {
 
     /** 发现并连接 Windows 原生 Wi-Fi Direct GO 组，返回本端在 P2P 组内的 IPv4。 */
     @Synchronized
-    fun connectToPc(peerName: String = ""): Protocol.WifiInfo {
+    fun connectToPc(peerName: String = "", waitExistingMs: Long = 0): Protocol.WifiInfo {
         val m = manager ?: throw IllegalStateException("设备不支持 Wi-Fi Direct")
         val c = channel ?: throw IllegalStateException("Wi-Fi Direct 通道初始化失败")
+
+        // 电脑发出 wfd_invite 后，Android 常已因持久组自动重连而处于该 P2P 组中，
+        // 电脑侧也已 Accept 并开始 TCP 握手。此时必须直接复用现有组；
+        // 若无条件 removeGroup() 会把刚建立的组拆掉，导致电脑端首轮会话失败、双方握手错位。
+        tryReuseExistingGroup(m, c, waitExistingMs)?.let { return it }
 
         // 清理可能残留的旧 P2P 组，避免连续发送时 connect 返回 BUSY
         removeGroup()
@@ -97,6 +102,43 @@ class WifiDirectManager(private val context: Context) {
         if (myIp == null) throw IllegalStateException("未获取到本机 Wi-Fi Direct P2P 地址")
         DbgLog.log("Wi-Fi Direct 本机 P2P IP=$myIp GO=$goIp")
         return Protocol.WifiInfo(dev.deviceName ?: "WFD", "", myIp)
+    }
+
+    /**
+     * 若本机已处于（或正在自动重连到）某个由电脑担任 GO 的 P2P 组中，直接复用并返回本机 P2P IP。
+     * waitMs > 0 时会在该时间窗内主动 discoverPeers 促进系统持久组自动重连并轮询结果，
+     * 用于电脑发出 wfd_invite 后的接入（此时拆组重连会让电脑端已开始的 TCP 握手全部作废）。
+     */
+    private fun tryReuseExistingGroup(m: WifiP2pManager, c: WifiP2pManager.Channel, waitMs: Long): Protocol.WifiInfo? {
+        val waitUntil = System.currentTimeMillis() + waitMs.coerceAtLeast(0)
+        var lastDiscover = 0L
+        while (true) {
+            val info = requestConnectionInfo(m, c)
+            if (info != null && info.groupFormed && !info.isGroupOwner) {
+                val goIp = info.groupOwnerAddress?.hostAddress
+                if (!goIp.isNullOrBlank()) {
+                    // 自动重连刚完成时本机 P2P 网卡可能还在分配地址，给几秒等待
+                    val deadline = System.currentTimeMillis() + 5000
+                    while (System.currentTimeMillis() < deadline) {
+                        val myIp = findLocalP2pIpv4(goIp)
+                        if (myIp != null) {
+                            DbgLog.log("Wi-Fi Direct 复用已存在的 P2P 组: GO=$goIp 本机=$myIp")
+                            return Protocol.WifiInfo("WFD", "", myIp)
+                        }
+                        Thread.sleep(200)
+                    }
+                    return null
+                }
+            }
+            val now = System.currentTimeMillis()
+            if (waitMs > 0 && now - lastDiscover > 2000) {
+                // 主动触发系统对持久组的自动重连
+                discoverPeersSafe()
+                lastDiscover = now
+            }
+            if (now >= waitUntil) return null
+            Thread.sleep(300)
+        }
     }
 
     @Suppress("DEPRECATION")

@@ -66,7 +66,9 @@ public sealed class NativeWfdManager
         try
         {
             var pub = new WiFiDirectAdvertisementPublisher();
-            pub.Advertisement.IsAutonomousGroupOwnerEnabled = true;
+            // 标准协商模式：Autonomous GO 在对方无持久组时会拒绝 GO Negotiation(status 1)，
+            // 而 PD 响应又不带 GO 工作频率，导致新设备无法加入；标准协商可完成首次建组。
+            pub.Advertisement.IsAutonomousGroupOwnerEnabled = false;
             pub.Advertisement.ListenStateDiscoverability =
                 WiFiDirectAdvertisementListenStateDiscoverability.Intensive;
             pub.StatusChanged += (_, e) =>
@@ -240,19 +242,20 @@ public sealed class NativeWfdManager
     {
         var parameters = new WiFiDirectConnectionParameters { GroupOwnerIntent = 15 };
         WiFiDirectDevice? device = null;
-        for (int attempt = 0; attempt < 3 && device == null; attempt++)
+        for (int attempt = 0; attempt < 5 && device == null; attempt++)
         {
             try { device = await WiFiDirectDevice.FromIdAsync(request.DeviceInformation.Id, parameters); }
             catch (Exception ex)
             {
-                AppLog.Info($"Native WFD FromIdAsync 第 {attempt + 1} 次失败: {ex.GetType().Name} {ex.Message}");
-                if (attempt == 2) throw;
+                string code = ex is System.Runtime.InteropServices.COMException com ? $" (HRESULT=0x{com.HResult:X8})" : "";
+                AppLog.Info($"Native WFD FromIdAsync 第 {attempt + 1} 次失败: {ex.GetType().Name} {ex.Message}{code}");
+                if (attempt == 4) throw;
             }
             if (device == null)
             {
                 AppLog.Info($"Native WFD FromIdAsync 第 {attempt + 1} 次返回空，稍后重试");
-                await Task.Delay(600, ct);
             }
+            if (device == null) await Task.Delay(800, ct);
         }
         if (device == null) throw new IOException("WiFiDirectDevice.FromIdAsync 返回空");
 

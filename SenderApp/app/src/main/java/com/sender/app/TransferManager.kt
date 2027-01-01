@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -378,23 +379,27 @@ object TransferManager {
             catch (e: Exception) { throw IOException("无法创建文件「$name」：${e.message}") }
         }
         try {
-            output?.use { out ->
-                var left = size
-                var expectedSeq = 0u
-                while (left > 0) {
-                    val frame = DFileCodec.readFrame(input) ?: throw IOException("DFile 数据帧提前结束")
-                    if (frame.first[0] != DFileCodec.KIND_DATA) throw IOException("协议错误：期望 DFile DATA 帧")
-                    val (fid, seq, plain) = DFileCodec.parseDataFrame(frame.second, key)
-                    if (fid != fileId || seq != expectedSeq) throw IOException("DFile 帧序号或文件序号不匹配")
-                    expectedSeq++
-                    if (plain.size > left) throw IOException("DFile 数据超出声明文件大小")
-                    out.write(plain)
-                    left -= plain.size
-                    onBytes(plain.size)
+            // MediaStore 的 openOutputStream 是跨进程写，逐帧 1422B 直写会产生上万次 Binder 调用；
+            // 加 64KB 缓冲后落盘速度大幅提升，避免接收端消费慢于发送端导致链路积压超时。
+            output?.use { raw ->
+                BufferedOutputStream(raw, 64 * 1024).use { out ->
+                    var left = size
+                    var expectedSeq = 0u
+                    while (left > 0) {
+                        val frame = DFileCodec.readFrame(input) ?: throw IOException("DFile 数据帧提前结束")
+                        if (frame.first[0] != DFileCodec.KIND_DATA) throw IOException("协议错误：期望 DFile DATA 帧")
+                        val (fid, seq, plain) = DFileCodec.parseDataFrame(frame.second, key)
+                        if (fid != fileId || seq != expectedSeq) throw IOException("DFile 帧序号或文件序号不匹配")
+                        expectedSeq++
+                        if (plain.size > left) throw IOException("DFile 数据超出声明文件大小")
+                        out.write(plain)
+                        left -= plain.size
+                        onBytes(plain.size)
+                    }
+                    val doneFrame = DFileCodec.readFrame(input) ?: throw IOException("DFile DONE 帧缺失")
+                    if (doneFrame.first[0] != DFileCodec.KIND_DONE_ACK) throw IOException("协议错误：期望 DFile DONE 帧")
+                    out.flush()
                 }
-                val doneFrame = DFileCodec.readFrame(input) ?: throw IOException("DFile DONE 帧缺失")
-                if (doneFrame.first[0] != DFileCodec.KIND_DONE_ACK) throw IOException("协议错误：期望 DFile DONE 帧")
-                out.flush()
             }
             if (Build.VERSION.SDK_INT >= 29 && uri != null) {
                 val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }

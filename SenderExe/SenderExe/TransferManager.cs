@@ -69,7 +69,7 @@ public static class TransferManager
     public static async Task<TransferResult> SendStreamAsync(
         Stream stream, IReadOnlyList<string> filePaths, IProgress<double>? progress, CancellationToken ct, string sid = "")
     {
-        using var idle = new IdleGuard(ct, 25);
+        using var idle = new IdleGuard(ct, 60);
         var t = idle.Token;
         try
         {
@@ -202,7 +202,7 @@ public static class TransferManager
     public static async Task<TransferResult> ReceiveStreamAsync(
         Stream stream, string saveDir, long expectedBytes, IProgress<double>? progress, CancellationToken ct, string sid = "")
     {
-        using var idle = new IdleGuard(ct, 25);
+        using var idle = new IdleGuard(ct, 60);
         var t = idle.Token;
         // 读方向加 64 KB 缓冲：JSON 控制行与 DFile 帧头/载荷都从缓冲读取，显著减少 socket 读次数。
         // 这里故意不 Dispose（BufferedStream.Dispose 会关闭底层流），调用方在接收结束后还要在同一流上写 result。
@@ -326,7 +326,7 @@ public static class TransferManager
         }
     }
 
-    /// <summary>空闲看门狗：连续 25 秒没有任何读写进展就取消传输，防止 Wi‑Fi Direct 链路停滞导致双端永久挂起。</summary>
+    /// <summary>空闲看门狗：连续 60 秒没有任何读写进展就取消传输，防止 Wi‑Fi Direct 链路停滞导致双端永久挂起，同时给低速接收端留出缓冲消费与落盘时间。</summary>
     private sealed class IdleGuard : IDisposable
     {
         private readonly CancellationTokenSource _idle = new();
@@ -342,7 +342,7 @@ public static class TransferManager
             Bump(seconds);
         }
 
-        public void Bump(int seconds = 25)
+        public void Bump(int seconds = 60)
         {
             if (_idle.IsCancellationRequested) return;
             long now = _clock.ElapsedMilliseconds;
