@@ -90,9 +90,9 @@ adb shell run-as com.sender.app cat /data/data/com.sender.app/files/sender-andro
 
 | 位置 | 当前值 | 说明 |
 | --- | --- | --- |
-| `SenderApp/app/build.gradle.kts` | `versionCode = 13`, `versionName = "2.0.12"` | Android 版本 |
-| `SenderExe/installer.iss` | `#define MyAppVersion "2.0.12"` | Windows 安装包版本（Windows 端代码 2.0.12） |
-| `CHANGELOG.md` | 最新 v2.0.12 | 变更记录 |
+| `SenderApp/app/build.gradle.kts` | `versionCode = 14`, `versionName = "2.0.13"` | Android 版本 |
+| `SenderExe/installer.iss` | `#define MyAppVersion "2.0.13"` | Windows 安装包版本（Windows 端代码 2.0.13） |
+| `CHANGELOG.md` | 最新 v2.0.13 | 变更记录 |
 
 ### 6. 推送到 GitHub 与发布
 
@@ -104,8 +104,8 @@ git push -u origin main
 二进制产物建议放在 GitHub Releases，不要提交到仓库：
 
 1. 在 GitHub 仓库页面点击 **Releases → Draft a new release**
-2. 打标签 `v2.0.12`，填写 `CHANGELOG.md` 中对应内容
-3. 上传 `SenderExe.exe`（或 `sender-setup-2.0.12.exe`）与 `SenderApp.apk`
+2. 打标签 `v2.0.13`，填写 `CHANGELOG.md` 中对应内容
+3. 上传 `SenderExe.exe`（或 `sender-setup-2.0.13.exe`）与 `SenderApp.apk`
 4. 发布
 
 > 注意：本仓库刻意不包含任何测试照片、截图、运行日志或个人文件；`.gitignore` 已排除构建产物与日志。
@@ -194,9 +194,9 @@ adb shell run-as com.sender.app cat /data/data/com.sender.app/files/sender-andro
 
 | Location | Current value | Notes |
 | --- | --- | --- |
-| `SenderApp/app/build.gradle.kts` | `versionCode = 13`, `versionName = "2.0.12"` | Android version |
-| `SenderExe/installer.iss` | `#define MyAppVersion "2.0.12"` | Windows installer version (Windows code 2.0.12) |
-| `CHANGELOG.md` | latest v2.0.12 | Release notes |
+| `SenderApp/app/build.gradle.kts` | `versionCode = 14`, `versionName = "2.0.13"` | Android version |
+| `SenderExe/installer.iss` | `#define MyAppVersion "2.0.13"` | Windows installer version (Windows code 2.0.13) |
+| `CHANGELOG.md` | latest v2.0.13 | Release notes |
 
 ### 6. Push to GitHub & release
 
@@ -208,8 +208,8 @@ git push -u origin main
 Keep binaries in GitHub Releases rather than in the repository:
 
 1. On the repository page, choose **Releases → Draft a new release**
-2. Tag `v2.0.12` and paste the matching `CHANGELOG.md` section
-3. Attach `SenderExe.exe` (or `sender-setup-2.0.12.exe`) and `SenderApp.apk`
+2. Tag `v2.0.13` and paste the matching `CHANGELOG.md` section
+3. Attach `SenderExe.exe` (or `sender-setup-2.0.13.exe`) and `SenderApp.apk`
 4. Publish
 
 > This repository intentionally contains no test photos, screenshots, runtime logs, or personal files; `.gitignore` excludes build outputs and logs.

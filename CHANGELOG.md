@@ -7,6 +7,15 @@
 
 ## 中文版
 
+### v2.0.13（新电脑发现与 GATT 死锁修复）
+
+- **Windows GATT 死锁根因修复**：`BleManager` 的 GATT 服务端事件（CTRL 读/写、设备名读）补齐 `GetDeferral()/Complete()`；此前缺少 deferral 导致写请求无人应答、对端 ATT 通道死锁，表现为「read GATT services failed: Unreachable / 0x8000FFFF」
+- **Windows 扫描加固**：`ConnectAsync` 增加连接状态等待、12 秒服务发现超时与最多 4 次重试，并解包 `AggregateException` 让重试过滤器正确识别 `COMException`
+- **可配置自主 GO 模式**：`NativeWfdManager` 支持 `%LOCALAPPDATA%\Sender\wfd_mode.txt` 写入 `autonomous` 时启用 Autonomous GO，兼容 Intel AX200 等在传统协商/监听模式下忽略探测帧、导致 Android 发现不到电脑的无线网卡；默认仍为标准 GO Negotiation
+- **电脑真实名称**：`MainApplicationContext` 在入站链路上也发送 `hello`，让手机获知电脑的真实 WFD 设备名；发送超时由 15 秒放宽至 75 秒
+- **Android 设备名优先与匹配**：`SenderRuntime` 三处调用 `connectToPc` 均传入电脑名称而非空串；`WifiDirectManager` 在按名称未找到设备时优先选择非 `DIRECT-` 前缀的设备（Windows 电脑通常直接用主机名，`DIRECT-` 多为打印机等外设）
+- **版本**：Android `versionCode = 14`、`versionName = "2.0.13"`，Windows 安装包 `2.0.13`
+
 ### v2.0.12（电脑→手机握手回归修复）
 
 - **修复 v2.0.11 回归**：`StartSendToPhoneAsync` 以 `CancellationTokenSource.Cancel()` 来「解除」120 秒阶段超时，但超时回调对任何取消都会执行 `EndSessionIfCurrent` → P2P TCP 建链成功瞬间就取消会话，电脑端 `ReadLineAsync(ready)` 立刻 `TaskCanceledException`，手机端报「未收到电脑文件列表」。现改为独立 `System.Threading.Timer`：解除超时只 `Dispose`，不再误触发回调
@@ -100,6 +109,15 @@
 ---
 
 ## English Version
+
+### v2.0.13 (Device discovery and GATT deadlock fix on new PCs)
+
+- **Windows GATT deadlock root cause**: `BleManager` now calls `GetDeferral()/Complete()` in every GATT server event handler (CTRL read/write, device name read). Missing deferrals left write requests unanswered and deadlocked the peer's ATT channel, surfacing as "read GATT services failed: Unreachable / 0x8000FFFF"
+- **Hardened `ConnectAsync`**: waits for connection status, adds a 12 s service-discovery timeout and up to 4 retries; unwraps `AggregateException` so retry filters see `COMException`
+- **Configurable autonomous GO mode**: `NativeWfdManager` enables Autonomous GO when `%LOCALAPPDATA%\Sender\wfd_mode.txt` contains `autonomous`, for adapters such as Intel AX200 that ignore probes in standard negotiation/listen mode so Android peers cannot discover the PC. Standard GO Negotiation remains the default
+- **Real PC name**: `MainApplicationContext` also sends `hello` on inbound links so the phone learns the PC's real WFD device name; send timeout relaxed from 15 s to 75 s
+- **Android peer-name preference**: `SenderRuntime` passes the PC name to `connectToPc` at all three call sites; `WifiDirectManager` prefers non `DIRECT-` prefixed devices when the named peer is not found (Windows PCs advertise bare hostnames; `DIRECT-` is typically printers/peripherals)
+- **Version**: Android `versionCode = 14`, `versionName = "2.0.13"`; Windows installer `2.0.13`
 
 ### v2.0.12 (PC → Phone handshake regression fix)
 

@@ -1,6 +1,6 @@
 ﻿#define MyAppName "sender"
 #define MyAppFullName "sender 文件传输"
-#define MyAppVersion "2.0.12"
+#define MyAppVersion "2.0.13"
 #define MyAppPublisher "sender"
 #define MyAppExeName "SenderExe.exe"
 #define MyPublishDir "publish"
