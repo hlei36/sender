@@ -225,7 +225,7 @@ object SenderRuntime {
                     activeOutAddress = ""
                     sendProgress = 0.0
                     activeLink = link
-                    Thread { acceptC2pViaP2p(sid) }.start()
+                    Thread { acceptC2pViaP2p(sid, senderName) }.start()
                 }
 
                 // 电脑 -> 手机：收到发送请求，弹出确认界面
@@ -429,14 +429,14 @@ object SenderRuntime {
     }
 
     /** 电脑 -> 手机：以原生 Wi-Fi Direct P2P Client 接入电脑，随后走 TCP 控制通道。 */
-    private fun acceptC2pViaP2p(sid: String) {
+    private fun acceptC2pViaP2p(sid: String, pcName: String = "") {
         var listening: java.net.ServerSocket? = null
         var conn: java.net.Socket? = null
         var handedOff = false
         try {
             ui { hideIncoming(); onStatus("正在通过原生 Wi-Fi Direct 接入电脑…") }
             // 电脑发来 wfd_invite 时可能已因系统持久组自动重连而处于 P2P 组中，短暂等待/复用现成组
-            val w = wifi?.connectToPc("", waitExistingMs = 1500) ?: throw IllegalStateException("Wi-Fi Direct 不可用")
+            val w = wifi?.connectToPc(pcName, waitExistingMs = 1500) ?: throw IllegalStateException("Wi-Fi Direct 不可用")
             activeWifi = w
             val server = TransferManager.openServer(w.ip)
             listening = server
@@ -532,7 +532,7 @@ object SenderRuntime {
         try {
             ui { hideIncoming(); onStatus("正在通过原生 Wi-Fi Direct 接入电脑…") }
             link.sendJson(Protocol.obj { put("t", "decision"); put("id", SenderApp.instance.deviceId); put("ok", true); put("sid", mySid) })
-            val w = wifi?.connectToPc("") ?: throw IllegalStateException("Wi-Fi Direct 不可用")
+            val w = wifi?.connectToPc(knownNames[link.address] ?: "") ?: throw IllegalStateException("Wi-Fi Direct 不可用")
             activeWifi = w
             val server = TransferManager.openServer(w.ip)
             pendingServer = server
@@ -632,6 +632,7 @@ object SenderRuntime {
         phase = "connecting"
         activeDirection = "p2c"
         activeOutAddress = peer.address
+        DbgLog.log("sendToPc: peer.name='${peer.name}' addr=${peer.address}")
         rememberPc(peer.address, peer.id.ifBlank { null })
         sendProgress = 0.0
         activeSid = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
@@ -642,7 +643,7 @@ object SenderRuntime {
                 // 原生 Wi-Fi Direct：手机作为 P2P Client 接入电脑 GO 组，
                 // 组建立后控制与传输全部走 P2P TCP，不依赖 BLE 写入。
                 status("正在通过原生 Wi-Fi Direct 接入电脑…")
-                val w = wifi?.connectToPc("") ?: throw IllegalStateException("Wi-Fi Direct 不可用")
+                val w = wifi?.connectToPc(peer.name) ?: throw IllegalStateException("Wi-Fi Direct 不可用")
                 activeWifi = w
                 val server = TransferManager.openServer(w.ip)
                 pendingServer = server

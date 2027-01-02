@@ -285,9 +285,10 @@ public sealed class MainApplicationContext : ApplicationContext
 
     private void Ble_LinkEstablished(BleLink link)
     {
-        if (link.IsOutbound)
-            _ = link.SendJsonAsync(new { t = "hello", name = Protocol.LocalName, id = Protocol.LocalDeviceId, role = "pc" });
-        else if (link.PeerAddress != 0)
+        // 入站/出站链路都发送 hello：平板侧依赖它学习本机 WFD 设备名（主机名），
+        // 否则平板只知道蓝牙名称（可能与 WFD 设备名不同），connectToPc 按名字匹配会失败
+        _ = link.SendJsonAsync(new { t = "hello", name = Protocol.LocalName, id = Protocol.LocalDeviceId, role = "pc" });
+        if (!link.IsOutbound && link.PeerAddress != 0)
             _ble.RegisterInboundPeer(link.PeerAddress);
     }
 
@@ -396,7 +397,8 @@ public sealed class MainApplicationContext : ApplicationContext
         {
             _picker?.UpdateSendRing(peer.Identity, -1, $"正在通过蓝牙连接 {peer.Name}…");
             using var connCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            connCts.CancelAfter(TimeSpan.FromSeconds(15));
+            // 对端 GATT 服务端未就绪时服务发现可能长时间停滞，放宽外层超时让重试有机会执行
+            connCts.CancelAfter(TimeSpan.FromSeconds(75));
             var link = await _ble.ConnectAsync(peer.Address, connCts.Token);
             _sessionLink = link;
 

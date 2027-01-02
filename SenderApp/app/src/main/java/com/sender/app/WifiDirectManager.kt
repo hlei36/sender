@@ -39,6 +39,7 @@ class WifiDirectManager(private val context: Context) {
         discoverPeersSafe()
 
         val clean = normalize(peerName)
+        DbgLog.log("connectToPc: peerName='$peerName' clean='$clean'")
         var target: WifiP2pDevice? = null
         val deadline = System.currentTimeMillis() + 15000
         var lastDiscover = 0L
@@ -49,6 +50,9 @@ class WifiDirectManager(private val context: Context) {
                 DbgLog.log("Wi-Fi Direct 候选: " + list.joinToString(" | ") { "${it.deviceName}/${it.deviceAddress}" })
                 target = list.firstOrNull { normalize(it.deviceName).contains(clean) && clean.isNotEmpty() }
                     ?: list.firstOrNull { normalize(clean).contains(normalize(it.deviceName)) && normalize(it.deviceName).isNotEmpty() }
+                    // 名字对不上时的兜底：Windows 电脑在 P2P 里显示为裸主机名（如 DESKTOP-xxx），
+                    // 而打印机等外设几乎都带 DIRECT- 前缀；优先选非 DIRECT- 的设备
+                    ?: list.firstOrNull { !normalize(it.deviceName).startsWith("direct") }
                     ?: list.takeIf { it.size == 1 }?.firstOrNull()
             }
             if (target == null) {

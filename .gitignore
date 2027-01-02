@@ -32,3 +32,7 @@ probe/
 
 # Gradle wrapper JAR is restored automatically from gradle-wrapper.jar.b64
 SenderApp/gradle/wrapper/gradle-wrapper.jar
+
+# Local Android SDK path & local toolchain (downloaded separately, never commit)
+SenderApp/local.properties
+tools/

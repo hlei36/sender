@@ -61,14 +61,37 @@ public sealed class NativeWfdManager
         }
     }
 
+    /// <summary>读取 WFD 广告模式配置。返回 true 表示使用自主 GO（autonomous）模式。</summary>
+    /// <remarks>
+    /// 部分无线网卡（实测 Intel AX200 + Windows 11 26200）在标准协商/监听模式下
+    /// 无法被手机端 Wi-Fi Direct 发现（空口探测请求无应答），但自主 GO 的
+    /// DIRECT- 信标可被正常发现并加入。将 %LOCALAPPDATA%\Sender\wfd_mode.txt
+    /// 内容写为 autonomous 可切换；删除该文件或写 standard 恢复标准协商。
+    /// </remarks>
+    internal static bool UseAutonomousGo()
+    {
+        try
+        {
+            string path = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Sender", "wfd_mode.txt");
+            if (!File.Exists(path)) return false;
+            string v = File.ReadAllText(path).Trim().ToLowerInvariant();
+            return v is "autonomous" or "auto" or "go" or "1" or "true";
+        }
+        catch { return false; }
+    }
+
     private void EnsureStartedLocked()
     {
         try
         {
             var pub = new WiFiDirectAdvertisementPublisher();
+            bool autonomous = UseAutonomousGo();
+            AppLog.Info($"Native WFD 广告模式: {(autonomous ? "autonomous(自主GO)" : "standard(标准协商)")}");
             // 标准协商模式：Autonomous GO 在对方无持久组时会拒绝 GO Negotiation(status 1)，
             // 而 PD 响应又不带 GO 工作频率，导致新设备无法加入；标准协商可完成首次建组。
-            pub.Advertisement.IsAutonomousGroupOwnerEnabled = false;
+            pub.Advertisement.IsAutonomousGroupOwnerEnabled = autonomous;
             pub.Advertisement.ListenStateDiscoverability =
                 WiFiDirectAdvertisementListenStateDiscoverability.Intensive;
             pub.StatusChanged += (_, e) =>

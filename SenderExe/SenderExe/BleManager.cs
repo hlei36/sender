@@ -401,8 +401,14 @@ public sealed class BleManager
             var nameChar = nameResult.Characteristic;
             nameChar.ReadRequested += async (s, e) =>
             {
-                var req = await e.GetRequestAsync();
-                req.RespondWithValue(CryptographicBuffer.CreateFromByteArray(new UTF8Encoding(false).GetBytes(Protocol.LocalName)));
+                var deferral = e.GetDeferral();
+                try
+                {
+                    var req = await e.GetRequestAsync();
+                    req.RespondWithValue(CryptographicBuffer.CreateFromByteArray(new UTF8Encoding(false).GetBytes(Protocol.LocalName)));
+                }
+                catch { }
+                finally { deferral.Complete(); }
             };
         }
 
@@ -456,16 +462,21 @@ public sealed class BleManager
 
     private async void Ctrl_ReadRequested(GattLocalCharacteristic sender, GattReadRequestedEventArgs args)
     {
+        // async 事件处理器必须持有 Deferral，否则首个 await 后事件参数可能被 WinRT 回收，
+        // 导致请求永远得不到应答、对端设备的 ATT 通道被卡死（连带客户端操作 Unreachable）
+        var deferral = args.GetDeferral();
         try
         {
             var req = await args.GetRequestAsync();
             req.RespondWithValue(CryptographicBuffer.CreateFromByteArray(new UTF8Encoding(false).GetBytes(Protocol.LocalName)));
         }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+        finally { deferral.Complete(); }
     }
 
     private async void Ctrl_WriteRequested(GattLocalCharacteristic sender, GattWriteRequestedEventArgs args)
     {
+        var deferral = args.GetDeferral();
         try
         {
             var req = await args.GetRequestAsync();
@@ -485,6 +496,7 @@ public sealed class BleManager
             System.Diagnostics.Debug.WriteLine("WriteRequested: " + ex);
             AppLog.Info("BLE CTRL 写入异常: " + ex.GetType().Name + ": " + ex.Message);
         }
+        finally { deferral.Complete(); }
     }
 
     private readonly Dictionary<string, GattSession> _inboundSessions = new();
@@ -564,30 +576,50 @@ public sealed class BleManager
         try
         {
             string key = "out:" + address.ToString("X12");
+            AppLog.Info($"BLE 出站连接开始: {address:X12}");
             // 清理旧的出站连接，避免 BluetoothLEDevice 句柄泄漏
             BleLink? old;
             lock (_links) { _links.TryGetValue(key, out old); if (old != null) _links.Remove(key); }
             if (old != null) { try { old.NotifyClosed(); old.Dispose(); } catch { } }
 
-            var device = await BluetoothLEDevice.FromBluetoothAddressAsync(address);
-            if (device == null) throw new IOException("无法连接蓝牙设备（地址无效或已超出范围）");
-
-            try
+            BluetoothLEDevice? device = null;
+            for (int attempt = 1; ; attempt++)
             {
-                var servicesResult = await device.GetGattServicesAsync(BluetoothCacheMode.Uncached);
-                if (servicesResult.Status != GattCommunicationStatus.Success)
-                    throw new IOException($"读取 GATT 服务失败: {servicesResult.Status}");
-                var service = servicesResult.Services.FirstOrDefault(s => s.Uuid == Protocol.ServiceUuid)
-                    ?? throw new IOException("对方不是 Sender 设备");
+                try
+                {
+                    try { device?.Dispose(); } catch { }
+                    device = null;
+                    device = await BluetoothLEDevice.FromBluetoothAddressAsync(address);
+                    if (device == null)
+                        throw new IOException($"无法连接蓝牙设备（地址无效或已超出范围）attempt={attempt}");
 
-                var charsResult = await service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached);
-                var ctrl = charsResult.Characteristics.FirstOrDefault(c => c.Uuid == Protocol.CtrlUuid)
-                    ?? throw new IOException("对方缺少 CTRL 特征");
+                    // 等待链路真正建立后再做服务发现，避免 Unreachable
+                    var connDeadline = DateTime.UtcNow.AddSeconds(3);
+                    while (device.ConnectionStatus != BluetoothConnectionStatus.Connected
+                           && DateTime.UtcNow < connDeadline)
+                        await Task.Delay(200, ct);
+                    AppLog.Info($"BLE 链路状态 conn={device.ConnectionStatus} (attempt={attempt})");
 
-                var cccdStatus = await ctrl.WriteClientCharacteristicConfigurationDescriptorAsync(
-                    GattClientCharacteristicConfigurationDescriptorValue.Notify);
-                if (cccdStatus != GattCommunicationStatus.Success)
-                    throw new IOException($"订阅 BLE 通知失败: {cccdStatus}");
+                    // 服务发现加独立超时：对端 GATT 未就绪时该调用可能长时间停滞
+                    var svcTask = device.GetGattServicesAsync(BluetoothCacheMode.Uncached).AsTask();
+                    var svcTimeout = Task.Delay(12000, ct);
+                    var finished = await Task.WhenAny(svcTask, svcTimeout);
+                    if (finished != svcTask)
+                        throw new IOException("读取 GATT 服务失败: Unreachable (12s 超时)");
+                    var servicesResult = svcTask.Result;
+                    if (servicesResult.Status != GattCommunicationStatus.Success)
+                        throw new IOException($"读取 GATT 服务失败: {servicesResult.Status}");
+                    var service = servicesResult.Services.FirstOrDefault(s => s.Uuid == Protocol.ServiceUuid)
+                        ?? throw new IOException("对方不是 Sender 设备");
+
+                    var charsResult = await service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached);
+                    var ctrl = charsResult.Characteristics.FirstOrDefault(c => c.Uuid == Protocol.CtrlUuid)
+                        ?? throw new IOException("对方缺少 CTRL 特征");
+
+                    var cccdStatus = await ctrl.WriteClientCharacteristicConfigurationDescriptorAsync(
+                        GattClientCharacteristicConfigurationDescriptorValue.Notify);
+                    if (cccdStatus != GattCommunicationStatus.Success)
+                        throw new IOException($"订阅 BLE 通知失败: {cccdStatus}");
 
                 var link = new BleLink(address, true, async pkt =>
                 {
@@ -623,14 +655,40 @@ public sealed class BleManager
                 lock (_links) _links[key] = link;
                 LinkEstablished?.Invoke(link);
                 return link;
-            }
-            catch
-            {
-                try { device.Dispose(); } catch { }
-                throw;
+                }
+                catch (Exception ex) when (attempt < 4 && (
+                    Unwrap(ex) is System.Runtime.InteropServices.COMException ||
+                    (Unwrap(ex) is IOException ioe && (
+                        ioe.Message.Contains("Unreachable") ||
+                        ioe.Message.Contains("ResourceNotReady") ||
+                        ioe.Message.Contains("地址无效")))))
+                {
+                    var u = Unwrap(ex);
+                    string hresult = u is System.Runtime.InteropServices.COMException ce ? $" 0x{ce.HResult:X8}" : "";
+                    AppLog.Info($"BLE 出站连接 attempt={attempt} 失败: {u.GetType().Name}{hresult} {u.Message}，1.2 秒后重试");
+                    try { device?.Dispose(); } catch { }
+                    device = null;
+                    await Task.Delay(1200, ct);
+                }
+                catch
+                {
+                    try { device?.Dispose(); } catch { }
+                    throw;
+                }
             }
         }
         finally { _connectLock.Release(); }
+    }
+
+    /// <summary>解包 AggregateException / TargetInvoke 异常，取最内层真实异常。</summary>
+    private static Exception Unwrap(Exception ex)
+    {
+        while (true)
+        {
+            if (ex is AggregateException ag && ag.InnerExceptions.Count > 0) { ex = ag.InnerExceptions[0]; continue; }
+            if (ex is System.Reflection.TargetInvocationException ti && ti.InnerException != null) { ex = ti.InnerException; continue; }
+            return ex;
+        }
     }
 
     public void Stop()
